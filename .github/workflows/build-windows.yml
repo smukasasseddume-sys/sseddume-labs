@@ -1,0 +1,61 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Check the Supabase secrets exist
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL or SUPABASE_ANON_KEY is missing in Settings > Secrets > Actions."
+            exit 1
+          fi
+
+      - name: Create the Windows platform files
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep"
+          cp -r lib "$RUNNER_TEMP/keep/lib"
+          cp pubspec.yaml "$RUNNER_TEMP/keep/pubspec.yaml"
+          flutter create . --platforms=windows --org com.sseddume --project-name sseddume_labs
+          rm -rf lib
+          cp -r "$RUNNER_TEMP/keep/lib" lib
+          cp "$RUNNER_TEMP/keep/pubspec.yaml" pubspec.yaml
+          rm -rf test
+          cp tool/windows/platform_init.dart lib/core/platform_init.dart
+          flutter pub add sqflite_common_ffi path_provider sqlite3_flutter_libs
+          flutter pub get
+
+      - name: Build Windows
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build windows --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" 2>&1 | tee build.log
+
+      - name: Show the real error
+        if: failure()
+        run: |
+          grep -n -i -E "error|failed|exception|not found" build.log | head -60 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sseddume-labs-windows
+          path: build/windows/x64/runner/Release
