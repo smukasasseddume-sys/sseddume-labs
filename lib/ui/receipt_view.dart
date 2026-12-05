@@ -1,11 +1,26 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import '../core/receipt.dart';
+import '../core/receipt_printer.dart' show PrinterConfig, ReceiptPrinter;
 import '../core/util.dart';
 import '../data/repo.dart';
 import 'common.dart';
 
-Future<void> printReceiptText(String text) async {
+/// Windows with a chosen receipt printer: prints straight to it.
+/// Everything else (Android, or a PC with no printer chosen yet): the normal print dialog.
+Future<void> printReceiptText(String text, {BuildContext? context}) async {
+  if (Platform.isWindows) {
+    final cfg = await PrinterConfig.load();
+    if (cfg.printer.isNotEmpty) {
+      final err = await ReceiptPrinter.printText(text);
+      if (context != null && context.mounted) {
+        toast(context, err ?? 'Sent to the printer.');
+      }
+      return;
+    }
+  }
   final bytes = await buildReceiptPdf(text);
   await Printing.layoutPdf(onLayout: (_) async => bytes, name: 'Receipt');
 }
@@ -21,14 +36,18 @@ Future<void> showReceiptDialog(BuildContext context, String text, {String titleK
         TextButton.icon(
           icon: const Icon(Icons.print),
           label: Text(ctx.tr('print_receipt')),
-          onPressed: () => printReceiptText(text),
+          onPressed: () => printReceiptText(text, context: ctx),
         ),
         TextButton.icon(
           icon: const Icon(Icons.send),
           label: Text(ctx.tr('share_whatsapp')),
           onPressed: () => shareWhatsApp(text),
         ),
-        FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(ctx.tr('done'))),
+        FilledButton(
+          autofocus: Platform.isWindows,
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(ctx.tr('done')),
+        ),
       ],
     ),
   );

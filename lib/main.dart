@@ -1,9 +1,12 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'cloud/cloud_config.dart';
+import 'core/platform_init.dart';
 import 'ui/cloud_screens.dart';
 import 'core/app_state.dart';
 import 'ui/auth_screens.dart';
@@ -12,6 +15,7 @@ import 'ui/home_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initPlatform(); // Windows: database, daily backup, error log. Android: does nothing.
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
@@ -54,6 +58,14 @@ class SseddumeApp extends StatelessWidget {
     return MaterialApp(
       title: 'Sseddume Labs',
       debugShowCheckedModeBanner: false,
+      // On a big PC screen the phone-style layout stays a comfortable width in the middle.
+      builder: (context, child) {
+        if (!Platform.isWindows || child == null) return child ?? const SizedBox.shrink();
+        return ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1000), child: child)),
+        );
+      },
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(

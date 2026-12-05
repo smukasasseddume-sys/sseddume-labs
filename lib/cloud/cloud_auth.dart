@@ -129,6 +129,28 @@ class CloudAuth {
     );
   }
 
+  /// Installer console: every licence with its business, usage and status.
+  static Future<List<Map<String, dynamic>>> installerList(String installer) async {
+    final r = await _call({'action': 'installer_list', 'installer_password': installer});
+    return (r['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  /// Installer console action: suspend, activate, extend, plan, free_phones, reset_owner, delete_unused.
+  static Future<void> installerAct({
+    required String installer,
+    required String licenseKey,
+    required String op,
+    String text = '',
+  }) async {
+    await _call({
+      'action': 'installer_act',
+      'installer_password': installer,
+      'license_key': licenseKey,
+      'op': op,
+      'text': text,
+    });
+  }
+
   /// Installer recovery: new owner password for a shop, using licence key + installer password.
   static Future<({String username, String code})> recoverOwner({
     required String licenseKey,

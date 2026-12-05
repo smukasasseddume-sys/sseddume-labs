@@ -158,6 +158,21 @@ function parsePlan(raw: string): { workers: number; devices: number; expiresAt: 
   return { workers, devices, expiresAt };
 }
 
+// Reads "1 year", "6 months", "2 weeks", "forever" -> a date counted from `base` (null date = no end date).
+function durationFrom(raw: string, base: Date): { found: boolean; date: Date | null } {
+  const t = raw.toLowerCase().replace(/[,.;+&]/g, " ").replace(/\s+/g, " ").trim();
+  if (/\b(forever|lifetime|never|no expiry|no end)\b/.test(t)) return { found: true, date: null };
+  const d = new RegExp("\\b" + NUMRE + "\\s+(day|week|month|year)s?\\b").exec(t);
+  if (!d) return { found: false, date: null };
+  const n = toNum(d[1]);
+  const when = new Date(base);
+  if (d[2] === "day") when.setDate(when.getDate() + n);
+  else if (d[2] === "week") when.setDate(when.getDate() + 7 * n);
+  else if (d[2] === "month") when.setMonth(when.getMonth() + n);
+  else when.setFullYear(when.getFullYear() + n);
+  return { found: true, date: when };
+}
+
 function randomLicenseKey(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -282,6 +297,103 @@ async function recoverOwner(b: any, req: Request) {
   return reply({ ok: true, username: owner.username, shop_code: shop.code });
 }
 
+// ---- Installer console: your installer password manages every business ----
+// deno-lint-ignore no-explicit-any
+async function installerList(b: any, req: Request) {
+  const pwErr = await installerErr(b.installer_password, "console", req);
+  if (pwErr) return fail(pwErr);
+  const { data: lics } = await admin.from("licenses").select("*").order("created_at", { ascending: false }).limit(200);
+  const list = lics ?? [];
+  const shopIds = list.map((l) => l.shop_id).filter((x) => !!x);
+  // deno-lint-ignore no-explicit-any
+  const shops: Record<string, any> = {};
+  const workers: Record<string, number> = {};
+  const devices: Record<string, number> = {};
+  if (shopIds.length) {
+    const { data: sh } = await admin.from("shops").select("id,code,name").in("id", shopIds);
+    for (const x of sh ?? []) shops[x.id] = x;
+    const { data: mem } = await admin.from("members").select("shop_id,role,active").in("shop_id", shopIds);
+    for (const m of mem ?? []) if (m.role !== "owner" && m.active) workers[m.shop_id] = (workers[m.shop_id] ?? 0) + 1;
+    const since = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    const { data: dev } = await admin.from("devices").select("shop_id").in("shop_id", shopIds).gte("last_seen", since);
+    for (const d of dev ?? []) devices[d.shop_id] = (devices[d.shop_id] ?? 0) + 1;
+  }
+  const items = list.map((l) => {
+    const sh = l.shop_id ? shops[l.shop_id] : null;
+    const expired = !!l.expires_at && new Date(l.expires_at).getTime() < Date.now();
+    return {
+      license_key: l.license_key,
+      plan: l.plan,
+      status: l.status,
+      blocked: l.status !== "ACTIVE" || expired,
+      expires_at: l.expires_at,
+      note: l.note,
+      shop_name: sh?.name ?? l.shop_name ?? null,
+      shop_code: sh?.code ?? null,
+      has_shop: !!l.shop_id,
+      max_workers: l.max_workers ?? (l.plan === "PRO_6" ? 5 : 2),
+      max_devices: l.max_devices ?? (l.plan === "PRO_6" ? 6 : 3),
+      workers_used: l.shop_id ? workers[l.shop_id] ?? 0 : 0,
+      devices_used: l.shop_id ? devices[l.shop_id] ?? 0 : 0,
+    };
+  });
+  return reply({ ok: true, items });
+}
+
+// op: suspend | activate | extend | plan | free_phones | reset_owner | delete_unused
+// deno-lint-ignore no-explicit-any
+async function installerAct(b: any, req: Request) {
+  const pwErr = await installerErr(b.installer_password, "console", req);
+  if (pwErr) return fail(pwErr);
+  const lk = String(b.license_key ?? "").trim().toUpperCase();
+  const op = String(b.op ?? "");
+  const text = String(b.text ?? "").slice(0, 200);
+  const { data: lic } = await admin.from("licenses").select("*").eq("license_key", lk).maybeSingle();
+  if (!lic) return fail("invalid_license");
+
+  if (op === "suspend" || op === "activate") {
+    await admin.from("licenses").update({ status: op === "suspend" ? "SUSPENDED" : "ACTIVE" }).eq("license_key", lk);
+    return reply({ ok: true });
+  }
+  if (op === "extend") {
+    const now = new Date();
+    const base = lic.expires_at && new Date(lic.expires_at).getTime() > now.getTime() ? new Date(lic.expires_at) : now;
+    const r = durationFrom(text, base);
+    if (!r.found) return fail("plan_unclear");
+    await admin.from("licenses").update({ expires_at: r.date ? r.date.toISOString() : null }).eq("license_key", lk);
+    return reply({ ok: true });
+  }
+  if (op === "plan") {
+    const plan = parsePlan(text);
+    if (typeof plan === "string") return fail(plan);
+    const upd: Record<string, unknown> = { plan: "CUSTOM", max_workers: plan.workers, max_devices: plan.devices };
+    if (plan.expiresAt) upd.expires_at = plan.expiresAt;
+    await admin.from("licenses").update(upd).eq("license_key", lk);
+    return reply({ ok: true });
+  }
+  if (op === "free_phones") {
+    if (!lic.shop_id) return fail("not_claimed");
+    await admin.from("devices").delete().eq("shop_id", lic.shop_id);
+    return reply({ ok: true });
+  }
+  if (op === "reset_owner") {
+    if (!lic.shop_id) return fail("not_claimed");
+    if (text.length < 6) return fail("bad_input");
+    const { data: owner } = await admin.from("members").select("*").eq("shop_id", lic.shop_id).eq("role", "owner").maybeSingle();
+    if (!owner) return fail("create_failed");
+    const { error } = await admin.auth.admin.updateUserById(owner.user_id, { password: text, ban_duration: "none" });
+    if (error) return fail("update_failed");
+    await admin.from("members").update({ active: true }).eq("user_id", owner.user_id);
+    return reply({ ok: true });
+  }
+  if (op === "delete_unused") {
+    if (lic.shop_id) return fail("license_used");
+    await admin.from("licenses").delete().eq("license_key", lk);
+    return reply({ ok: true });
+  }
+  return fail("bad_input");
+}
+
 // A phone says "I am this phone". Refuses when the licence is blocked or the plan's phones are all taken.
 // deno-lint-ignore no-explicit-any
 async function registerDevice(me: any, b: any) {
@@ -380,6 +492,8 @@ Deno.serve(async (req: Request) => {
     const body = await req.json();
     if (body.action === "ping") return reply({ ok: true });
     if (body.action === "issue_license") return await issueLicense(body, req);
+    if (body.action === "installer_list") return await installerList(body, req);
+    if (body.action === "installer_act") return await installerAct(body, req);
     if (body.action === "create_shop") return await createShop(body, req);
     if (body.action === "recover_owner") return await recoverOwner(body, req);
     const me = await caller(req);

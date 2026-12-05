@@ -4,6 +4,7 @@ import '../cloud/sync_engine.dart';
 import '../core/util.dart';
 import 'auth_screens.dart';
 import 'common.dart';
+import 'installer_console.dart';
 
 /// First screen of a phone that has no shop yet (cloud builds only).
 class WelcomeScreen extends StatelessWidget {
@@ -37,6 +38,11 @@ class WelcomeScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           const SupportCard(compact: true),
+          TextButton.icon(
+            onPressed: () => openInstallerConsole(context),
+            icon: const Icon(Icons.admin_panel_settings),
+            label: Text(t('installer_console')),
+          ),
         ]),
       ),
     );

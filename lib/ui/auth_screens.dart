@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'common.dart';
 import 'cloud_screens.dart';
+import 'installer_console.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
@@ -192,6 +193,11 @@ class _LoginScreenState extends State<LoginScreen> {
           if (app.cloudAvailable) ...[
             const SizedBox(height: 16),
             const SupportCard(compact: true),
+            TextButton.icon(
+              onPressed: () => openInstallerConsole(context),
+              icon: const Icon(Icons.admin_panel_settings),
+              label: Text(t('installer_console')),
+            ),
           ],
         ]),
       ),

@@ -1,4 +1,16 @@
-# Sseddume Labs: setup guide (build 0.9)
+# Sseddume Labs: setup guide (build 1.1)
+
+## What is new in 1.1: Sseddume Labs for Windows PC
+Same app, same licences, same cloud. A shop can mix phones and PCs; each PC counts as one phone place on the licence.
+- **Build it:** GitHub > Actions > **Build Windows** > Run workflow. It needs the same two secrets (`SUPABASE_URL`, `SUPABASE_ANON_KEY`). When green, open the run and download:
+  - `sseddume-labs-windows-setup` = `SseddumeLabs-Setup.exe`, the easy installer (desktop icon, Start menu, uninstall). If this artifact is missing, the installer step failed; use the next one.
+  - `sseddume-labs-windows` = the program folder. Unzip it and double-click `sseddume_labs.exe`.
+- **Receipt printer:** in Sell, tap the printer icon. Choose the printer (thermal receipt printers print directly, normal printers use the Windows driver), the paper width is detected, then tap **Print a test receipt**. Both | marks should show at the paper edges. You can also turn on auto-print after every sale, paper cut and the cash drawer.
+- **USB barcode scanner:** just scan on the Sell screen. It works like a keyboard; the app recognises scans by speed.
+- **Backups:** every day the PC keeps a copy of the shop data (the last 14 days) in the app's folder under `AppData\Roaming`. Errors are written to a small log file next to it.
+- **Printer settings** are saved per PC in `%APPDATA%\SseddumeLabs\printer.json` and are never synced.
+- The phone-style screen stays in the middle (up to 1000 px wide) on a big monitor.
+- Nothing in the Windows files could be compiled here. The first Windows build is the real test: if it goes red, open the red step ("Show the real error") and send me a screenshot.
 
 ## What is new in 0.9
 - **Licences from plain words.** On the Create-shop screen: type the installer password, then the plan in words (`1 owner 2 workers`, `owner and 5 staff, 8 phones, 1 year`) and tap **Make licence**. The key fills in by itself (or just leave it empty and it is made when you tap Create). Phones default to owner + workers; add "N phones" to change it; add "N months/years" to set an end date.

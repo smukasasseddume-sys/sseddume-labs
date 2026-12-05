@@ -1,7 +1,10 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../core/scan_keys.dart';
 import 'common.dart';
 
 class ScanReply {
@@ -10,10 +13,11 @@ class ScanReply {
   const ScanReply(this.message, {this.close = false});
 }
 
-/// Camera scanner.
-///  * Asks for camera permission FIRST, then starts the camera (avoids permission/lifecycle races).
-///  * Shows the real reason if the camera cannot start, with Retry.
-///  * Always offers "Type code" so selling never depends on the camera.
+/// Scanner page.
+///  * Android: camera scanner. Asks for camera permission FIRST, then starts the camera.
+///    Shows the real reason if the camera cannot start, with Retry. Always offers "Type code".
+///  * Windows: no camera. A USB scanner (or typing) is read through an always-focused box,
+///    and scans are also recognised by speed, whatever key the scanner ends with.
 class ScanPage extends StatefulWidget {
   final String title;
   final Future<ScanReply> Function(String code) onCode;
@@ -33,6 +37,11 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
   bool _busy = false;
   String _msg = '';
 
+  // Windows only
+  final TextEditingController _typed = TextEditingController();
+  final FocusNode _focus = FocusNode();
+  ScanKeys? _keys;
+
   MobileScannerController _newController() => MobileScannerController(
         formats: const [
           BarcodeFormat.ean13,
@@ -49,11 +58,20 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _askPermission();
+    if (Platform.isWindows) {
+      _checking = false;
+      _keys = ScanKeys(
+        active: () => mounted && (ModalRoute.of(context)?.isCurrent ?? false),
+        onScan: _onBurst,
+      )..start();
+    } else {
+      _askPermission();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isWindows) return;
     // Coming back from the phone's settings screen after allowing the camera.
     if (state == AppLifecycleState.resumed && !_granted && !_checking) {
       _askPermission();
@@ -85,7 +103,7 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
   Future<void> _deliver(String code) async {
     _busy = true;
     final reply = await widget.onCode(code);
-    HapticFeedback.mediumImpact();
+    if (!Platform.isWindows) HapticFeedback.mediumImpact();
     if (!mounted) return;
     if (reply.close) {
       Navigator.pop(context);
@@ -93,6 +111,7 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
     }
     setState(() => _msg = reply.message);
     _busy = false;
+    if (Platform.isWindows) _focus.requestFocus();
   }
 
   Future<void> _handle(BarcodeCapture cap) async {
@@ -106,6 +125,29 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
     await _deliver(code);
   }
 
+  // ---- Windows: scanner burst or typed code ----
+  Future<void> _windowsCode(String raw) async {
+    final code = raw.trim();
+    if (code.isEmpty || _busy) return;
+    final now = DateTime.now();
+    // The same scan can arrive twice (speed detector + Enter key): count it once.
+    if (code == _last && now.difference(_lastAt) < const Duration(milliseconds: 400)) return;
+    _last = code;
+    _lastAt = now;
+    await _deliver(code);
+  }
+
+  void _onBurst(String code) {
+    _typed.clear();
+    _windowsCode(code);
+  }
+
+  void _onSubmitted(String v) {
+    _typed.clear();
+    _windowsCode(v);
+    _focus.requestFocus();
+  }
+
   Future<void> _typeCode() async {
     final c = await askText(context, context.tr('type_code'), label: context.tr('code'));
     if (c != null && c.isNotEmpty && mounted) await _deliver(c);
@@ -114,6 +156,9 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _keys?.stop();
+    _typed.dispose();
+    _focus.dispose();
     _controller?.dispose();
     super.dispose();
   }
@@ -178,39 +223,71 @@ class _ScanPageState extends State<ScanPage> with WidgetsBindingObserver {
     ]);
   }
 
+  Widget _windowsBody(Tr t) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.qr_code_scanner, size: 56),
+            const SizedBox(height: 16),
+            Text(
+              _msg.isEmpty ? t('scan_hint') : _msg,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 20),
+            TextField(
+              controller: _typed,
+              focusNode: _focus,
+              autofocus: true,
+              decoration: deco(t('code'), icon: Icons.keyboard),
+              onSubmitted: _onSubmitted,
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
+    final win = Platform.isWindows;
     final c = _controller;
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
         actions: [
-          IconButton(
-            tooltip: t('type_code'),
-            icon: const Icon(Icons.keyboard),
-            onPressed: _typeCode,
-          ),
-          if (_granted && c != null)
+          if (!win)
+            IconButton(
+              tooltip: t('type_code'),
+              icon: const Icon(Icons.keyboard),
+              onPressed: _typeCode,
+            ),
+          if (!win && _granted && c != null)
             IconButton(icon: const Icon(Icons.flash_on), onPressed: () => c.toggleTorch()),
           TextButton(onPressed: () => Navigator.pop(context), child: Text(t('done'))),
         ],
       ),
-      body: _checking
-          ? const Center(child: CircularProgressIndicator())
-          : (!_granted || c == null)
-              ? _centered(
-                  Icons.no_photography,
-                  t('cam_denied'),
-                  [
-                    FilledButton(
-                      onPressed: _forever ? openAppSettings : _askPermission,
-                      child: Text(_forever ? t('open_settings') : t('allow_camera')),
-                    ),
-                    FilledButton.tonal(onPressed: _typeCode, child: Text(t('type_code'))),
-                  ],
-                )
-              : _camera(c, t),
+      body: win
+          ? _windowsBody(t)
+          : _checking
+              ? const Center(child: CircularProgressIndicator())
+              : (!_granted || c == null)
+                  ? _centered(
+                      Icons.no_photography,
+                      t('cam_denied'),
+                      [
+                        FilledButton(
+                          onPressed: _forever ? openAppSettings : _askPermission,
+                          child: Text(_forever ? t('open_settings') : t('allow_camera')),
+                        ),
+                        FilledButton.tonal(onPressed: _typeCode, child: Text(t('type_code'))),
+                      ],
+                    )
+                  : _camera(c, t),
     );
   }
 }

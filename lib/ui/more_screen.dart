@@ -3,6 +3,7 @@ import '../core/util.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
 import 'common.dart';
+import 'installer_console.dart';
 import '../cloud/cloud_auth.dart';
 import 'cash_close_screen.dart';
 import 'cloud_screens.dart';
@@ -286,6 +287,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
         const SizedBox(height: 24),
+        if (app.cloudAvailable)
+          ListTile(
+            leading: const Icon(Icons.admin_panel_settings),
+            title: Text(t('installer_console')),
+            subtitle: Text(t('installer_console_short')),
+            onTap: () => openInstallerConsole(context),
+          ),
+        const SizedBox(height: 12),
         const SupportCard(),
         const SizedBox(height: 24),
         Text(t('about_text'), style: TextStyle(color: Theme.of(context).hintColor)),

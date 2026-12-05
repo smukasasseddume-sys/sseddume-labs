@@ -1,11 +1,16 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import '../core/receipt.dart';
+import '../core/receipt_printer.dart';
+import '../core/scan_keys.dart';
 import '../core/util.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
 import 'common.dart';
 import 'cloud_screens.dart';
 import 'customers_screen.dart';
+import 'printer_settings.dart';
 import 'products_screen.dart';
 import 'receipt_view.dart';
 import 'sales_screen.dart';
@@ -19,6 +24,10 @@ class SellScreen extends StatefulWidget {
 
 class _SellScreenState extends State<SellScreen> {
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  ScanKeys? _keys;
+  String _lastCode = '';
+  DateTime _lastCodeAt = DateTime(2000);
   final List<SaleLine> _cart = [];
   List<Product> _results = [];
   Product? _pending;
@@ -36,13 +45,30 @@ class _SellScreenState extends State<SellScreen> {
     super.initState();
     DataBus.i.addListener(_loadKpis);
     _loadKpis();
+    if (Platform.isWindows) {
+      _keys = ScanKeys(active: _screenActive, onScan: _onBurst)..start();
+    }
   }
 
   @override
   void dispose() {
+    _keys?.stop();
     DataBus.i.removeListener(_loadKpis);
     _search.dispose();
+    _searchFocus.dispose();
     super.dispose();
+  }
+
+  /// True only while this screen is on top (not while a pop-up or another page is open,
+  /// and not while it sits hidden behind another tab).
+  bool _screenActive() =>
+      mounted && TickerMode.of(context) && (ModalRoute.of(context)?.isCurrent ?? false);
+
+  void _focusSearch() {
+    if (!Platform.isWindows) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
   }
 
   /// Today's numbers (owner / managers) and the low-stock warning (anyone who can add stock).
@@ -169,6 +195,51 @@ class _SellScreenState extends State<SellScreen> {
     return ScanReply(p.name, close: true);
   }
 
+  // ---- Windows: USB scanner and typed codes ----
+
+  /// A scanner burst was recognised by speed.
+  void _onBurst(String code) {
+    _findSeq++;
+    _search.clear();
+    if (_results.isNotEmpty) setState(() => _results = []);
+    _handleCode(code, fuzzy: false);
+  }
+
+  /// Enter pressed in the search box (typed code or name).
+  Future<void> _submitSearch(String raw) async {
+    if (raw.trim().isEmpty) {
+      _focusSearch();
+      return;
+    }
+    await _handleCode(raw, fuzzy: true);
+  }
+
+  Future<void> _handleCode(String raw, {required bool fuzzy}) async {
+    final code = raw.trim();
+    if (code.isEmpty) return;
+    final now = DateTime.now();
+    // The same scan can arrive twice (speed detector + Enter key): count it once.
+    if (code == _lastCode && now.difference(_lastCodeAt) < const Duration(milliseconds: 400)) {
+      return;
+    }
+    _lastCode = code;
+    _lastCodeAt = now;
+
+    var p = await Repo.productByCode(code);
+    List<Product> found = const [];
+    if (p == null && fuzzy) {
+      found = await Repo.products(q: code);
+      if (found.length == 1) p = found.first;
+    }
+    if (!mounted) return;
+    if (p != null) {
+      await _addProduct(p);
+    } else if (!(fuzzy && found.isNotEmpty)) {
+      toast(context, '${context.tr('unknown_code')}: $code');
+    }
+    _focusSearch();
+  }
+
   String _receipt(List<SaleLine> lines, int total, List<PaymentInput> pays, int credit, String? customer) {
     final paid = <String, int>{};
     for (final p in pays) {
@@ -241,7 +312,14 @@ class _SellScreenState extends State<SellScreen> {
     if (!mounted) return;
     if (clearCart) setState(_cart.clear);
     final text = _receipt(lines, total, res.payments, total - paid, res.customerName);
+    if (Platform.isWindows) {
+      // Print in the background so the screen does not wait for the printer.
+      ReceiptPrinter.autoPrint(text).then((err) {
+        if (err != null && mounted) toast(context, err);
+      });
+    }
     await showReceiptDialog(context, text, titleKey: 'sale_done');
+    _focusSearch();
   }
 
   Widget _kpi(String label, String value, {Color? color}) => Container(
@@ -264,6 +342,15 @@ class _SellScreenState extends State<SellScreen> {
         title: Text(t('sell')),
         actions: [
           const SyncBadge(),
+          if (Platform.isWindows)
+            IconButton(
+              tooltip: 'Receipt printer',
+              icon: const Icon(Icons.print),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PrinterSettingsScreen()),
+              ),
+            ),
           IconButton(
             tooltip: t('receipts'),
             icon: const Icon(Icons.receipt_long),
@@ -320,16 +407,21 @@ class _SellScreenState extends State<SellScreen> {
             Expanded(
               child: TextField(
                 controller: _search,
+                focusNode: _searchFocus,
+                autofocus: Platform.isWindows,
                 decoration: deco(t('search_hint'), icon: Icons.search),
                 onChanged: _find,
+                onSubmitted: Platform.isWindows ? _submitSearch : null,
               ),
             ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: _scan,
-              icon: const Icon(Icons.qr_code_scanner),
-              tooltip: t('scan'),
-            ),
+            if (!Platform.isWindows) ...[
+              const SizedBox(width: 8),
+              IconButton.filled(
+                onPressed: _scan,
+                icon: const Icon(Icons.qr_code_scanner),
+                tooltip: t('scan'),
+              ),
+            ],
           ]),
         ),
         Expanded(
@@ -442,11 +534,9 @@ class _SaleQtySheetState extends State<SaleQtySheet> {
   int get _finalQty => _byMoney ? qtyForMoney(_moneyVal, _p.price, _p.priceQty) : _qty;
   int get _finalTotal =>
       _byMoney ? _moneyVal : lineTotal(_qty, _p.price, _p.priceQty, widget.rounding);
-
   List<int> get _quick => _p.baseUnit == 'g'
       ? const [10, 50, 100, 250, 500]
       : (_p.baseUnit == 'ml' ? const [50, 100, 250, 500] : const <int>[]);
-
   bool get _blocked => context.app.blockOversell && _finalQty > _p.stock;
   bool get _ok => _finalQty > 0 && _finalTotal > 0 && !_blocked;
 
