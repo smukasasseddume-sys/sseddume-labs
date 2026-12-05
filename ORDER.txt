@@ -1,0 +1,30 @@
+SSEDDUME LABS - WINDOWS FILES (not compiled yet)
+
+Unzip first. GitHub does not unpack zip files.
+
+STEP A - add the workflow (folder 1_add_first)
+  On GitHub: Add file > Create new file
+  Name it exactly:  .github/workflows/build-windows.yml
+  Paste the file's contents, then Commit.
+
+STEP B - upload in ONE commit (folder 2_upload_together)
+  On GitHub: Add file > Upload files
+  Drag the "lib" and "tool" folders (not 2_upload_together itself).
+  Check that 10 files are listed, then Commit.
+
+   #  Path
+   1  lib/main.dart
+   2  lib/core/platform_init.dart       (one-line stub)
+   3  tool/windows/platform_init.dart   (long version: backup + error log)
+   4  lib/core/paper_detect.dart
+   5  lib/core/receipt_printer.dart
+   6  lib/ui/printer_settings.dart
+   7  lib/core/scan_keys.dart
+   8  lib/ui/scan_page.dart
+   9  lib/ui/sell_screen.dart           (TickerMode fix already in)
+  10  lib/ui/receipt_view.dart
+  11  .github/workflows/build-windows.yml   (done in Step A)
+
+STEP C - Actions tab: wait for "Build Android APK" to go green.
+         If red, stop and copy the "Show the real error" lines.
+STEP D - Only after green: run "Build Windows".
