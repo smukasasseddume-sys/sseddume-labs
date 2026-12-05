@@ -1,0 +1,780 @@
+import 'package:barcode_widget/barcode_widget.dart';
+import 'package:flutter/material.dart';
+import '../core/util.dart';
+import '../data/models.dart';
+import '../data/repo.dart';
+import 'common.dart';
+import 'label_actions.dart';
+import 'labels_screen.dart';
+import 'product_form.dart';
+import 'scan_page.dart';
+import 'suppliers_screen.dart';
+
+class ProductsScreen extends StatefulWidget {
+  /// 0 all, 1 no label yet, 2 low stock, 3 expiring
+  final int initialFilter;
+  const ProductsScreen({super.key, this.initialFilter = 0});
+  @override
+  State<ProductsScreen> createState() => _ProductsScreenState();
+}
+
+class _ProductsScreenState extends State<ProductsScreen> {
+  final _q = TextEditingController();
+  List<Product> _items = [];
+  Map<String, int> _soon = {}; // product id -> earliest expiry (already expired or within 30 days)
+  int _queued = 0;
+  late int _filter = widget.initialFilter; // 0 all, 1 no label yet, 2 low stock, 3 expiring
+  Product? _scanned;
+  int _seq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    DataBus.i.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    DataBus.i.removeListener(_load);
+    _q.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final seq = ++_seq;
+    final r = await Repo.products(q: _q.text);
+    final lots = await Repo.expiringLots();
+    final queued = await Repo.labelQueueCount();
+    if (!mounted || seq != _seq) return;
+    final soon = <String, int>{};
+    for (final l in lots) {
+      final cur = soon[l.productId];
+      if (cur == null || l.expiry < cur) soon[l.productId] = l.expiry;
+    }
+    setState(() {
+      _items = r;
+      _soon = soon;
+      _queued = queued;
+    });
+  }
+
+  List<Product> get _shown => _items.where((p) {
+        if (_filter == 1) return p.labeledAt == null;
+        if (_filter == 2) return p.low;
+        if (_filter == 3) return _soon.containsKey(p.id);
+        return true;
+      }).toList();
+
+  Future<void> _scan() async {
+    _scanned = null;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanPage(
+          title: context.tr('scan'),
+          onCode: (code) async {
+            final p = await Repo.productByCode(code);
+            if (p == null) return ScanReply('${context.tr('unknown_code')}: $code');
+            _scanned = p;
+            return ScanReply(p.name, close: true);
+          },
+        ),
+      ),
+    );
+    final p = _scanned;
+    _scanned = null;
+    if (p != null && mounted) _openSheet(p);
+  }
+
+  Future<void> _add() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const ProductForm()));
+  }
+
+  Future<void> _printNow(Product p) async {
+    final c = await askLabelOptions(context, copies: 12);
+    if (c == null || !mounted) return;
+    await outputLabels(context, [LabelEntry(p, c.copies)], qr: c.qr, showPrice: c.showPrice, share: c.share);
+  }
+
+  Future<void> _queue(Product p) async {
+    final n = await askNumber(context, context.tr('labels_copies'), initial: 1);
+    if (n == null || n <= 0 || !mounted) return;
+    await Repo.queueLabels(p.id, n);
+    if (mounted) toast(context, context.tr('added_to_queue'));
+  }
+
+  Future<void> _count(Product p) async {
+    final units = await Repo.unitsFor(p);
+    if (!mounted) return;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _CountSheet(product: p, units: units),
+    );
+    if (ok == true && mounted) toast(context, context.tr('saved'));
+  }
+
+  Future<void> _link(Product p) async {
+    String? code;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanPage(
+          title: context.tr('scan_to_link'),
+          onCode: (c) async {
+            code = c;
+            return ScanReply(c, close: true);
+          },
+        ),
+      ),
+    );
+    final c = code;
+    if (c == null || !mounted) return;
+    try {
+      await Repo.linkCode(p.id, c, context.me);
+      if (mounted) toast(context, context.tr('linked'));
+    } catch (e) {
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
+  Future<void> _delete(Product p) async {
+    final ok = await confirmDialog(context, context.tr('delete_product'),
+        body: context.tr('delete_product_q', {'n': p.name}));
+    if (!ok || !mounted) return;
+    await Repo.deactivateProduct(p, context.me);
+  }
+
+  void _openSheet(Product p) {
+    final me = context.me;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final t = ctx.t;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(p.name, style: Theme.of(ctx).textTheme.titleLarge),
+            Text(p.priceLabel),
+            const SizedBox(height: 8),
+            Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}',
+                style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : kGreen)),
+            if (me.has(Perm.viewCost)) Text('${t('stock_value')}: ${fmtMoney(p.stockValue)}'),
+            const SizedBox(height: 12),
+            Center(child: Text(p.code, style: TextStyle(color: Theme.of(ctx).hintColor))),
+            const SizedBox(height: 6),
+            Center(
+              child: Container(
+                color: Colors.white,
+                padding: const EdgeInsets.all(8),
+                child: BarcodeWidget(barcode: Barcode.qrCode(), data: p.code, width: 150, height: 150),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              if (me.has(Perm.stockIn))
+                FilledButton.icon(
+                  icon: const Icon(Icons.add_box),
+                  label: Text(t('stock_in')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    showStockIn(context, p);
+                  },
+                ),
+              if (me.has(Perm.adjustStock))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.fact_check),
+                  label: Text(t('count_stock')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _count(p);
+                  },
+                ),
+              if (me.has(Perm.editProducts) || me.has(Perm.stockIn)) ...[
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.print),
+                  label: Text(t('print_labels')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _printNow(p);
+                  },
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.playlist_add),
+                  label: Text(t('queue_add')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _queue(p);
+                  },
+                ),
+              ],
+              if (me.has(Perm.editProducts))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.edit),
+                  label: Text(t('edit_product')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => ProductForm(product: p)));
+                  },
+                ),
+              if (me.has(Perm.editProducts))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.link),
+                  label: Text(t('link_barcode')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _link(p);
+                  },
+                ),
+              if (me.has(Perm.stockIn))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.history),
+                  label: Text(t('history')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => StockHistoryScreen(product: p)));
+                  },
+                ),
+              if (me.has(Perm.deleteData))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.delete_outline, color: kDebt),
+                  label: Text(t('delete_product'), style: const TextStyle(color: kDebt)),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _delete(p);
+                  },
+                ),
+            ]),
+          ]),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final me = context.me;
+    final shown = _shown;
+    final now = nowMs();
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(t('products')),
+        actions: [
+          if (me.has(Perm.stockIn))
+            IconButton(
+              tooltip: t('scan_stock'),
+              icon: const Icon(Icons.move_to_inbox),
+              onPressed: () => scanToStock(context),
+            ),
+          if (me.has(Perm.editProducts) || me.has(Perm.stockIn))
+            IconButton(
+              tooltip: t('label_queue'),
+              icon: Badge(
+                isLabelVisible: _queued > 0,
+                label: Text('$_queued'),
+                child: const Icon(Icons.qr_code_2),
+              ),
+              onPressed: () =>
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const LabelQueueScreen())),
+            ),
+        ],
+      ),
+      floatingActionButton: me.has(Perm.editProducts)
+          ? FloatingActionButton.extended(
+              onPressed: _add,
+              icon: const Icon(Icons.add),
+              label: Text(t('add_product')),
+            )
+          : null,
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _q,
+                decoration: deco(t('search'), icon: Icons.search),
+                onChanged: (_) => _load(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(onPressed: _scan, icon: const Icon(Icons.qr_code_scanner)),
+          ]),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            for (final e in [
+              (0, t('filter_all')),
+              (1, t('filter_nolabel')),
+              (2, t('filter_low')),
+              (3, t('filter_expiry')),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text(e.$2),
+                  selected: _filter == e.$1,
+                  onSelected: (_) => setState(() => _filter = e.$1),
+                ),
+              ),
+          ]),
+        ),
+        Expanded(
+          child: shown.isEmpty
+              ? Center(child: Text(t('no_products')))
+              : ListView.builder(
+                  itemCount: shown.length,
+                  itemBuilder: (_, i) {
+                    final p = shown[i];
+                    final exp = _soon[p.id];
+                    final expired = exp != null && exp < now;
+                    return ListTile(
+                      leading: Icon(
+                        p.labeledAt == null ? Icons.label_off_outlined : Icons.qr_code_2,
+                        color: p.labeledAt == null ? Theme.of(context).hintColor : null,
+                      ),
+                      title: Text(p.name),
+                      isThreeLine: exp != null,
+                      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(p.priceLabel),
+                        if (exp != null)
+                          Text(
+                            expired ? t('expired_tag') : t('expires_on', {'d': fmtDate(exp)}),
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: expired ? kDebt : Theme.of(context).colorScheme.tertiary),
+                          ),
+                      ]),
+                      trailing: Text(
+                        fmtQty(p.stock, p.baseUnit),
+                        style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : null),
+                      ),
+                      onTap: () => _openSheet(p),
+                    );
+                  },
+                ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Bottom sheet to receive stock: quantity, cost, optional supplier / expiry, and QR labels for the new stock.
+Future<bool> showStockIn(BuildContext context, Product p) async {
+  final units = await Repo.unitsFor(p);
+  if (!context.mounted) return false;
+  final ok = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => StockInSheet(product: p, units: units),
+  );
+  if (ok == true && context.mounted) toast(context, context.tr('stock_added', {'n': p.name}));
+  return ok == true;
+}
+
+/// "Scan to add stock": scan an item, enter what arrived, then scan the next one.
+/// A code that is not in the shop yet can be turned into a new product (the code is linked, so the item
+/// never needs our label) or linked to a product that already exists.
+Future<void> scanToStock(BuildContext context) async {
+  while (context.mounted) {
+    String? scanned;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanPage(
+          title: context.tr('scan_stock_title'),
+          onCode: (c) async {
+            scanned = c;
+            return ScanReply(c, close: true);
+          },
+        ),
+      ),
+    );
+    final code = scanned;
+    if (code == null || !context.mounted) return; // scanner closed without a scan
+    final p = await Repo.productByCode(code);
+    if (!context.mounted) return;
+    if (p != null) {
+      await showStockIn(context, p);
+      continue;
+    }
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('unknown_code_title')),
+        content: Text(code),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, 'skip'), child: Text(ctx.tr('not_now'))),
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, 'link'), child: Text(ctx.tr('link_to_product'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'create'), child: Text(ctx.tr('create_product_code'))),
+        ],
+      ),
+    );
+    if (!context.mounted) return;
+    if (choice == 'create' && context.me.has(Perm.editProducts)) {
+      final id = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(builder: (_) => ProductForm(initialCode: code)),
+      );
+      if (id != null && context.mounted) {
+        final created = await Repo.productByCode(code);
+        if (created != null && context.mounted) await showStockIn(context, created);
+      }
+    } else if (choice == 'link') {
+      final target = await pickProduct(context);
+      if (target != null && context.mounted) {
+        try {
+          await Repo.linkCode(target.id, code, context.me);
+          if (context.mounted) toast(context, context.tr('linked'));
+        } catch (e) {
+          if (context.mounted) toast(context, errMsg(context, e));
+        }
+      }
+    }
+  }
+}
+
+Future<Product?> pickProduct(BuildContext context) {
+  return showModalBottomSheet<Product>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => const _PickProduct(),
+  );
+}
+
+class _PickProduct extends StatefulWidget {
+  const _PickProduct();
+  @override
+  State<_PickProduct> createState() => _PickProductState();
+}
+
+class _PickProductState extends State<_PickProduct> {
+  List<Product> _items = [];
+  int _seq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _find('');
+  }
+
+  Future<void> _find(String q) async {
+    final seq = ++_seq;
+    final r = await Repo.products(q: q);
+    if (mounted && seq == _seq) setState(() => _items = r);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.7,
+      child: Padding(
+        padding: sheetPadding(context),
+        child: Column(children: [
+          TextField(
+            autofocus: true,
+            decoration: deco(t('search'), icon: Icons.search),
+            onChanged: _find,
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: ListView.builder(
+              itemCount: _items.length,
+              itemBuilder: (_, i) {
+                final p = _items[i];
+                return ListTile(
+                  title: Text(p.name),
+                  subtitle: Text(p.priceLabel),
+                  onTap: () => Navigator.pop(context, p),
+                );
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class StockInSheet extends StatefulWidget {
+  final Product product;
+  final List<ProductUnit> units;
+  const StockInSheet({super.key, required this.product, required this.units});
+  @override
+  State<StockInSheet> createState() => _StockInSheetState();
+}
+
+class _StockInSheetState extends State<StockInSheet> {
+  int _qty = 0;
+  bool _saving = false;
+  final _cost = TextEditingController();
+  final _note = TextEditingController();
+  final _paid = TextEditingController();
+  final _labels = TextEditingController();
+  Supplier? _sup;
+  String _method = 'cash';
+  DateTime? _expiry;
+  late bool _queue = widget.product.labeledAt == null;
+
+  int get _costVal => int.tryParse(_cost.text) ?? 0;
+  int get _paidVal => int.tryParse(_paid.text) ?? 0;
+
+  /// Pieces get one sticker each; weighed goods usually one per pack.
+  int get _defaultLabels => widget.product.baseUnit == 'pc' ? (_qty < 1 ? 1 : (_qty > 600 ? 600 : _qty)) : 1;
+
+  @override
+  void dispose() {
+    _cost.dispose();
+    _note.dispose();
+    _paid.dispose();
+    _labels.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickExpiry() async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _expiry ?? now.add(const Duration(days: 90)),
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 10),
+    );
+    if (d != null) setState(() => _expiry = d);
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await Repo.stockIn(
+        productId: widget.product.id,
+        qty: _qty,
+        totalCost: _costVal,
+        note: _note.text.trim().isEmpty ? null : _note.text.trim(),
+        supplierId: _sup?.id,
+        paidNow: _sup == null ? 0 : _paidVal,
+        payMethod: _method,
+        expiry: _expiry?.millisecondsSinceEpoch,
+        by: context.me,
+      );
+      if (_queue) {
+        final n = int.tryParse(_labels.text) ?? _defaultLabels;
+        if (n > 0) await Repo.queueLabels(widget.product.id, n);
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      _saving = false;
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final canLabel = context.me.has(Perm.editProducts) || context.me.has(Perm.stockIn);
+    return SingleChildScrollView(
+      padding: sheetPadding(context),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${t('stock_in')}: ${widget.product.name}', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 12),
+        QtyInput(
+          units: widget.units,
+          initialUnit: widget.units.length - 1,
+          onChanged: (q) => setState(() => _qty = q),
+        ),
+        if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
+        const SizedBox(height: 12),
+        moneyField(_cost, t('cost_total'), onChanged: (_) => setState(() {})),
+        const SizedBox(height: 12),
+        if (context.me.has(Perm.suppliers)) ...[
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.local_shipping),
+            title: Text(_sup?.name ?? t('choose_supplier')),
+            subtitle: Text(t('optional')),
+            trailing: _sup == null
+                ? const Icon(Icons.chevron_right)
+                : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _sup = null)),
+            onTap: () async {
+              final s = await pickSupplier(context);
+              if (s != null) setState(() => _sup = s);
+            },
+          ),
+          if (_sup != null) ...[
+            moneyField(_paid, t('paid_now'), onChanged: (_) => setState(() {})),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() => _paid.text = '$_costVal'),
+                child: Text(t('pay_full')),
+              ),
+            ),
+            if (_paidVal > 0)
+              Wrap(spacing: 6, children: [
+                for (final m in kPayMethods)
+                  ChoiceChip(
+                    label: Text(t('m_$m')),
+                    selected: _method == m,
+                    onSelected: (_) => setState(() => _method = m),
+                  ),
+              ]),
+            if (_paidVal > _costVal) Text(t('pay_too_much'), style: const TextStyle(color: kDebt)),
+          ],
+          const SizedBox(height: 12),
+        ],
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.event_busy),
+          title: Text(_expiry == null ? t('expiry') : '${t('expiry')}: ${fmtDate(_expiry!.millisecondsSinceEpoch)}'),
+          subtitle: Text(t('optional')),
+          trailing: _expiry == null
+              ? const Icon(Icons.chevron_right)
+              : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _expiry = null)),
+          onTap: _pickExpiry,
+        ),
+        TextField(controller: _note, decoration: deco(t('note'))),
+        if (canLabel) ...[
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _queue,
+            onChanged: (v) => setState(() => _queue = v ?? false),
+            title: Text(t('queue_labels')),
+          ),
+          if (_queue)
+            TextField(
+              controller: _labels,
+              keyboardType: TextInputType.number,
+              decoration: deco(t('labels_for_stock'), hint: '$_defaultLabels'),
+            ),
+        ],
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: (_qty > 0 && _paidVal <= _costVal) ? _save : null,
+            child: Padding(padding: const EdgeInsets.all(12), child: Text(t('save'))),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _CountSheet extends StatefulWidget {
+  final Product product;
+  final List<ProductUnit> units;
+  const _CountSheet({required this.product, required this.units});
+  @override
+  State<_CountSheet> createState() => _CountSheetState();
+}
+
+class _CountSheetState extends State<_CountSheet> {
+  bool _saving = false;
+  int _actual = -1; // -1 = nothing typed yet
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await Repo.setStockCount(
+        p: widget.product,
+        actual: _actual,
+        reason: _reason.text.trim().isEmpty ? null : _reason.text.trim(),
+        by: context.me,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      _saving = false;
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final p = widget.product;
+    return SingleChildScrollView(
+      padding: sheetPadding(context),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${t('count_stock')}: ${p.name}', style: Theme.of(context).textTheme.titleLarge),
+        Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}'),
+        const SizedBox(height: 12),
+        QtyInput(
+          units: widget.units,
+          label: t('actual_qty'),
+          onChanged: (q) => setState(() => _actual = q),
+        ),
+        const SizedBox(height: 12),
+        TextField(controller: _reason, decoration: deco(t('reason'))),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _actual >= 0 ? _save : null,
+            child: Padding(padding: const EdgeInsets.all(12), child: Text(t('save'))),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Every stock movement of one product: who added, sold, voided or adjusted it, and when.
+class StockHistoryScreen extends StatefulWidget {
+  final Product product;
+  const StockHistoryScreen({super.key, required this.product});
+  @override
+  State<StockHistoryScreen> createState() => _StockHistoryScreenState();
+}
+
+class _StockHistoryScreenState extends State<StockHistoryScreen> {
+  List<Map<String, Object?>> _rows = [];
+
+  @override
+  void initState() {
+    super.initState();
+    Repo.stockMoves(widget.product.id).then((r) {
+      if (mounted) setState(() => _rows = r);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final p = widget.product;
+    return Scaffold(
+      appBar: AppBar(title: Text('${t('history')}: ${p.name}')),
+      body: _rows.isEmpty
+          ? Center(child: Text(t('no_activity')))
+          : ListView.builder(
+              itemCount: _rows.length,
+              itemBuilder: (_, i) {
+                final r = _rows[i];
+                final q = r['qty'] as int;
+                final note = r['note'] as String?;
+                return ListTile(
+                  dense: true,
+                  leading: Icon(q >= 0 ? Icons.south_west : Icons.north_east, color: q >= 0 ? kGreen : kDebt),
+                  title: Text('${t('mv_${r['kind']}')}: ${q >= 0 ? '+' : ''}${fmtQty(q, p.baseUnit)}'),
+                  subtitle: Text(
+                      '${fmtDateTime(r['created_at'] as int)} · ${r['who'] ?? ''}${note == null ? '' : ' · $note'}'),
+                );
+              },
+            ),
+    );
+  }
+}

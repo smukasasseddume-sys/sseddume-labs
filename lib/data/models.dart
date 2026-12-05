@@ -1,0 +1,268 @@
+import 'package:flutter/foundation.dart';
+import '../core/util.dart';
+
+enum Role { owner, manager, cashier, stock }
+
+Role roleFrom(String s) => Role.values.firstWhere((r) => r.name == s, orElse: () => Role.cashier);
+
+enum Perm {
+  sell,
+  voidSale,
+  viewCost,
+  editProducts,
+  stockIn,
+  adjustStock,
+  customers,
+  creditOverride,
+  reports,
+  profit,
+  team,
+  settings,
+  orders,
+  expenses,
+  deleteData,
+  suppliers,
+  closeCash,
+}
+
+const Set<Perm> _managerPerms = {
+  Perm.sell,
+  Perm.voidSale,
+  Perm.viewCost,
+  Perm.editProducts,
+  Perm.stockIn,
+  Perm.adjustStock,
+  Perm.customers,
+  Perm.creditOverride,
+  Perm.reports,
+  Perm.profit,
+  Perm.orders,
+  Perm.expenses,
+  Perm.deleteData,
+  Perm.suppliers,
+  Perm.closeCash,
+};
+
+bool can(Role r, Perm p) {
+  switch (r) {
+    case Role.owner:
+      return true;
+    case Role.manager:
+      return _managerPerms.contains(p);
+    case Role.cashier:
+      return p == Perm.sell || p == Perm.customers || p == Perm.orders || p == Perm.closeCash;
+    case Role.stock:
+      return p == Perm.editProducts || p == Perm.stockIn || p == Perm.adjustStock || p == Perm.viewCost;
+  }
+}
+
+/// Permissions the owner can switch on or off for each worker (team and settings stay owner-only).
+const List<Perm> kEditablePerms = [
+  Perm.sell,
+  Perm.voidSale,
+  Perm.closeCash,
+  Perm.customers,
+  Perm.creditOverride,
+  Perm.orders,
+  Perm.editProducts,
+  Perm.stockIn,
+  Perm.adjustStock,
+  Perm.viewCost,
+  Perm.expenses,
+  Perm.suppliers,
+  Perm.reports,
+  Perm.profit,
+  Perm.deleteData,
+];
+
+class AppUser {
+  final String id, username, displayName;
+  final Role role;
+  final bool active;
+
+  /// null = use the role's default permissions; otherwise exactly these permissions.
+  final Set<Perm>? custom;
+
+  /// This person has a cloud account (can log in on any phone of the shop).
+  final bool cloud;
+  const AppUser({
+    required this.id,
+    required this.username,
+    required this.displayName,
+    required this.role,
+    required this.active,
+    this.custom,
+    this.cloud = false,
+  });
+
+  bool has(Perm p) {
+    if (role == Role.owner) return true;
+    final c = custom;
+    if (c != null) return c.contains(p) && p != Perm.team && p != Perm.settings;
+    return can(role, p);
+  }
+}
+
+/// Thrown by the data layer. [key] is a translation key shown to the user.
+class AppError implements Exception {
+  final String key;
+  const AppError(this.key);
+  @override
+  String toString() => key;
+}
+
+/// Screens listen to this and reload whenever data changes.
+class DataBus extends ChangeNotifier {
+  static final DataBus i = DataBus();
+  void bump() => notifyListeners();
+}
+
+class ProductUnit {
+  final String name;
+  final int baseQty;
+  const ProductUnit(this.name, this.baseQty);
+}
+
+class Product {
+  final String id, name, baseUnit, code;
+  final String? category;
+  final int price, priceQty, reorderLevel, stock, stockValue;
+
+  /// When the product got a scannable code on the item (label printed/sent, or a factory barcode linked).
+  final int? labeledAt;
+  const Product({
+    required this.id,
+    required this.name,
+    required this.baseUnit,
+    required this.code,
+    required this.price,
+    required this.priceQty,
+    required this.reorderLevel,
+    required this.stock,
+    required this.stockValue,
+    this.category,
+    this.labeledAt,
+  });
+
+  factory Product.fromRow(Map<String, Object?> r) => Product(
+        id: r['id'] as String,
+        name: r['name'] as String,
+        category: r['category'] as String?,
+        baseUnit: r['base_unit'] as String,
+        code: r['code'] as String,
+        price: r['price'] as int,
+        priceQty: r['price_qty'] as int,
+        reorderLevel: r['reorder_level'] as int,
+        stock: (r['stock'] as num?)?.toInt() ?? 0,
+        stockValue: (r['stock_value'] as num?)?.toInt() ?? 0,
+        labeledAt: r['labeled_at'] as int?,
+      );
+
+  String get priceLabel => '${fmtMoney(price)} / ${fmtQty(priceQty, baseUnit)}';
+  bool get low => reorderLevel > 0 && stock <= reorderLevel;
+}
+
+class Customer {
+  final String id, name;
+  final String? phone;
+  final int creditLimit, balance;
+  const Customer({
+    required this.id,
+    required this.name,
+    this.phone,
+    required this.creditLimit,
+    required this.balance,
+  });
+
+  factory Customer.fromRow(Map<String, Object?> r) => Customer(
+        id: r['id'] as String,
+        name: r['name'] as String,
+        phone: r['phone'] as String?,
+        creditLimit: r['credit_limit'] as int,
+        balance: (r['balance'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class LabelEntry {
+  final Product product;
+  int copies;
+  LabelEntry(this.product, this.copies);
+}
+
+class ExpiringLot {
+  final String productId, name, baseUnit;
+  final int qty, expiry;
+  const ExpiringLot(this.productId, this.name, this.baseUnit, this.qty, this.expiry);
+}
+
+class Supplier {
+  final String id, name;
+  final String? phone;
+  final int balance; // positive = we owe the supplier
+  const Supplier({required this.id, required this.name, this.phone, required this.balance});
+
+  factory Supplier.fromRow(Map<String, Object?> r) => Supplier(
+        id: r['id'] as String,
+        name: r['name'] as String,
+        phone: r['phone'] as String?,
+        balance: (r['balance'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class SaleLine {
+  final Product product;
+  int qty;
+  int total;
+
+  /// Piece items with no special units: the cart shows + / - buttons for these.
+  final bool simple;
+
+  /// Set by "Sell now (cash)" in the quantity sheet: complete this one line as a cash sale at once.
+  bool quickCash = false;
+  SaleLine(this.product, this.qty, this.total, {this.simple = false});
+}
+
+const List<String> kOrderFlow = ['requested', 'sourced', 'ready', 'delivered'];
+
+class SpecialOrder {
+  final String id, customerName, description, status;
+  final String? phone;
+  final int price, paid, createdAt;
+  final int? dueAt;
+  const SpecialOrder({
+    required this.id,
+    required this.customerName,
+    required this.description,
+    required this.status,
+    required this.price,
+    required this.paid,
+    required this.createdAt,
+    this.phone,
+    this.dueAt,
+  });
+
+  factory SpecialOrder.fromRow(Map<String, Object?> r) => SpecialOrder(
+        id: r['id'] as String,
+        customerName: r['customer_name'] as String,
+        phone: r['phone'] as String?,
+        description: r['description'] as String,
+        status: r['status'] as String,
+        price: r['price'] as int,
+        paid: (r['paid'] as num?)?.toInt() ?? 0,
+        createdAt: r['created_at'] as int,
+        dueAt: r['due_at'] as int?,
+      );
+
+  int get balance => price - paid;
+  bool get isOpen => status == 'requested' || status == 'sourced';
+  bool get isDone => status == 'delivered' || status == 'cancelled';
+}
+
+class PaymentInput {
+  final String method;
+  final int amount;
+  final String? ref;
+  const PaymentInput(this.method, this.amount, [this.ref]);
+}
+
+const List<String> kPayMethods = ['cash', 'mtn_momo', 'airtel_money', 'bank'];

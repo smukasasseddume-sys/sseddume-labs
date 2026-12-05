@@ -1,0 +1,72 @@
+# Sseddume Labs: setup guide (build 0.9)
+
+## What is new in 0.9
+- **Licences from plain words.** On the Create-shop screen: type the installer password, then the plan in words (`1 owner 2 workers`, `owner and 5 staff, 8 phones, 1 year`) and tap **Make licence**. The key fills in by itself (or just leave it empty and it is made when you tap Create). Phones default to owner + workers; add "N phones" to change it; add "N months/years" to set an end date.
+- **Official SSEDDUME LABS logo** (the website's hexagon mark) is in the app, on the sign-in screens and as the phone's launcher icon.
+- **Support line** (WhatsApp +256 702 925 555 and the Channel, same as the website) is on the welcome and sign-in screens, in More, and in the licence messages.
+
+## What is new in 0.8: licences + installer password (copied from TUKOLE v10)
+Nobody can create a business unless they have **both** a licence key you made **and** your installer master password. The server checks them, so a phone cannot fake it.
+- **Installer master password:** only you know it. It is stored hashed in the database and can never be read back. Set it with `select public.set_installer_password('...');` (see the bottom of `server/03_licenses.sql`).
+- **Licence key per customer:** you insert one row per customer. One licence = one business. A plan sets the limits: **STARTER_3** = owner + 2 workers on 3 phones, **PRO_6** = owner + 5 workers on 6 phones.
+- **Suspend / expire / renew:** one line of SQL. A business whose licence is blocked can no longer sync, and its workers cannot sign in on new phones.
+- **Phone seats:** each phone that signs in takes a seat for 14 days since last use. An extra phone is refused (the owner is always allowed).
+- **Installer recovery** (on the sign-in screen): licence key + installer password sets a new owner password. Use it for a forgotten password or a new owner phone.
+- **Wrong tries are limited:** 8 per licence key, 8 per phone address and 30 overall, per 15 minutes.
+- **"Use on this phone only" is removed.** Every new business is a licensed cloud business. Phones that already have a phone-only shop keep working, and the owner can connect it to the cloud (More > Connect to cloud) with a licence key + the installer password.
+- Shops that already existed get a `LEGACY-<shop code>` licence (Pro plan) automatically, so nobody is locked out. Change or suspend it like any other.
+- The build still stops if `SUPABASE_URL` / `SUPABASE_ANON_KEY` are missing.
+- **To update:** run `server/03_licenses.sql`, re-deploy `server/02_team_admin.ts` (Verify JWT stays OFF; the `ACTIVATION_CODE` secret is no longer used), set the installer password, create licences, upload the project, install the new APK over the old one.
+- Honest limits: a phone that is already signed in keeps its local data and can keep selling offline after a suspension (sync stops). Seats are recorded when a phone signs in, so a modified app could skip the phone-limit check, but it cannot get past the licence check, because that is in the database.
+
+## Updating from an earlier build (no data loss)
+1. Unzip this project and upload **all of its contents** to the same repo on `main` (Add file > Upload files), overwriting the old files. Keep the same repo and the same four secrets.
+2. Wait for **Actions > Build Android APK** to turn green, then download `sseddume-labs-apk`.
+3. Install the new APK **over** the old app. Do not uninstall. The database upgrades itself (new tables for suppliers); existing products, stock, sales, orders and expenses stay.
+
+## The scanner fix is now built in
+The camera failure ("Attempt to invoke virtual method ... on a null object reference") was R8 renaming the camera/barcode library classes in release builds. `tool/patch_android.py` now writes the keep rules (`mobile_scanner`, `mlkit`, `camerax`) and wires them into every build automatically, and it turns code shrinking off. **You no longer need to add any keep rules by hand.** If you added a `proguard-rules.pro` or edited the workflow yourself, uploading this version simply replaces it with the same rules.
+The build stops with a clear error if the rules or the camera permission are missing, so a broken scanner cannot be shipped by accident.
+
+## If a build fails
+Open the failed run in **Actions**. A step named **"Show the real error"** now appears at the bottom and prints the exact cause in a few lines. Send Claude a screenshot of that step.
+
+## What is new in 0.6: cloud sync
+- **Every phone of a shop shares the same data** (products, stock, sales, credit, orders, expenses...) through Supabase. Workers log in with **shop code + username + password** on their own phones. Everything still works offline and catches up when the internet returns.
+- Set-up steps are in the "Sseddume Labs: Supabase and go-live guide" document. The server files are in the `server/` folder of this zip (`01_setup.sql`, `02_team_admin.ts`).
+- Two GitHub secrets switch cloud mode on: `SUPABASE_URL` and `SUPABASE_ANON_KEY` (put your project's **publishable key** in the second one). Without them the app builds as a phone-only app, exactly as before.
+- Owner: Settings > **Connect shop to the cloud** uploads everything already on the phone. More > Team creates worker accounts in the cloud (passwords 6+ characters).
+- A cloud icon on the Sell screen shows whether everything is saved; More shows the details.
+- Database upgrades itself to version 5 on install (your data stays).
+
+## What was new in 0.5
+- **Scan to add stock** (Products > the box icon): scan an item, enter quantity, cost, optional supplier and expiry, save, scan the next one. A code that is not yet in the shop offers **Create new product** (the code is linked, so no label is needed) or **Link to a product**.
+- **Label queue** (Products > the QR icon): products wait here to be printed together, with optional price on the label. Stock-in and new products without a code add themselves to the queue. Filter **No label yet** shows what still needs a QR code.
+- **Expiry dates** on stock, with an "expired or expiring soon" list, product tags and a warning when selling.
+- **Close cash drawer** (More): starting cash + cash in - cash out, count the drawer, and the difference is recorded.
+- **Per-worker permissions** (More > Team > tap a worker > Permissions).
+- **Sell screen:** today's numbers for owner/managers, low-stock banner with Restock, quick amount buttons (10 g, 50 g, 100 g...), **Sell now (cash)** in one tap, Receipts list with Print (57 mm receipt printer or PDF) and WhatsApp.
+- **Credit due dates** and an Overdue list; **owner setting** to block selling more than the stock shows.
+- **Report as PDF** to send on WhatsApp; **OLED black** and **High contrast** themes; **Kiswahili** language.
+- Database upgrades itself to version 4 on install (your data stays).
+
+## What was new in 0.4 (build fix: the Android build file no longer uses the removed proguard-android.txt)
+- **QR labels, printed or sent as a PDF.** Products > tap a product > **Print labels** (or the QR icon at the top for all products). Choose how many labels, **QR code** or **Barcode**, then:
+  - **Send PDF (WhatsApp)** opens the phone's share sheet. Pick WhatsApp (or email, Drive...) and send the PDF to any phone, shop or cyber cafe that has a printer.
+  - **Print** opens the phone's own print screen (printer, or Save as PDF).
+- Print on A4 sticker paper (27 labels per page) and cut along the grey lines. QR is the default because it scans fastest and best from small, scratched or curved stickers. The 13-digit number is printed beside it so a worker can type it if a label is damaged.
+- The product screen now shows the QR code on screen too.
+
+## What was new in 0.3
+- Themes: Phone setting / Light / Dark, plus six colours (More > Settings > Appearance). Each phone keeps its own choice.
+- Suppliers: add suppliers, record stock bought on credit or paid now (cash / MoMo / Airtel / bank), pay suppliers later, see what you owe. Cash paid to suppliers now reduces "Cash in minus cash out" in Reports.
+- Tap any sale in Reports to see its receipt and send it again on WhatsApp (also works for cancelled sales).
+- Stock History for each product (who added, sold, cancelled or counted it).
+- Edit a customer's name, phone and credit limit. "Send reorder list" on WhatsApp from Reports.
+- Fixes: a crash when a worker closed Settings, stale search/report results, duplicate units.
+
+## Known limits
+- Data is stored on each phone only (no sync yet). Uninstalling the app erases it. Treat this build as a pilot on one phone per shop.
+- Worker accounts exist only on the phone where the owner made them until sync arrives. There is no password recovery for the owner yet.
+- Not built yet: sync between phones, live MTN/Airtel collection, Windows version.
+- The Luganda text is a first draft and needs a native speaker's review (`lib/core/strings.dart`).

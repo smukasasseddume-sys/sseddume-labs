@@ -1,0 +1,1144 @@
+import 'package:sqflite/sqflite.dart';
+import '../core/util.dart';
+import 'db.dart';
+import 'models.dart';
+
+class Summary {
+  int sales = 0, count = 0, profit = 0, credit = 0, debtCollected = 0, expenses = 0;
+  final Map<String, int> byMethod = {};
+  final Map<String, int> debtByMethod = {};
+  final Map<String, int> orderByMethod = {};
+  final Map<String, int> expenseByMethod = {};
+  final Map<String, int> supplierByMethod = {};
+
+  int get suppliersPaid => supplierByMethod.values.fold<int>(0, (a, b) => a + b);
+  int get ordersReceived => orderByMethod.values.fold<int>(0, (a, b) => a + b);
+
+  /// Cash that came in (sales, debt payments, order payments) minus cash that went out
+  /// (expenses and payments to suppliers).
+  int get cashNet =>
+      (byMethod['cash'] ?? 0) +
+      (debtByMethod['cash'] ?? 0) +
+      (orderByMethod['cash'] ?? 0) -
+      (expenseByMethod['cash'] ?? 0) -
+      (supplierByMethod['cash'] ?? 0);
+}
+
+class Repo {
+  // ---------------- settings ----------------
+  static Future<String?> getSetting(String k) async {
+    final db = await AppDb.get();
+    final r = await db.query('settings', where: 'k=?', whereArgs: [k]);
+    return r.isEmpty ? null : r.first['v'] as String?;
+  }
+
+  static Future<void> setSetting(String k, String? v) async {
+    final db = await AppDb.get();
+    if (v == null) {
+      await db.delete('settings', where: 'k=?', whereArgs: [k]);
+      return;
+    }
+    await db.insert('settings', {'k': k, 'v': v}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<void> auditSetting(AppUser u, String key, String value) async {
+    final db = await AppDb.get();
+    await audit(db, u, 'setting', '$key=$value');
+  }
+
+  static Future<void> audit(DatabaseExecutor ex, AppUser u, String action, [String? detail]) async {
+    await ex.insert('audit_log', {
+      'id': newId(),
+      'user_id': u.id,
+      'action': action,
+      'detail': detail,
+      'created_at': nowMs(),
+    });
+  }
+
+  // ---------------- users ----------------
+  static Set<Perm>? _parsePerms(Object? raw) {
+    final s = raw as String?;
+    if (s == null) return null;
+    final names = s.split(',').where((e) => e.isNotEmpty).toSet();
+    return Perm.values.where((p) => names.contains(p.name)).toSet();
+  }
+
+  static AppUser _user(Map<String, Object?> r) => AppUser(
+        id: r['id'] as String,
+        username: r['username'] as String,
+        displayName: r['display_name'] as String,
+        role: roleFrom(r['role'] as String),
+        active: (r['active'] as int) == 1,
+        custom: _parsePerms(r['perms']),
+        cloud: (r['cloud'] as int?) == 1,
+      );
+
+  /// Owner sets exactly what one worker may do. Pass null to go back to the role's defaults.
+  static Future<void> setUserPerms(AppUser target, Set<Perm>? perms, AppUser by) async {
+    if (target.role == Role.owner) throw const AppError('cannot_disable_owner');
+    final db = await AppDb.get();
+    await db.update(
+        'users', {'perms': perms?.map((p) => p.name).join(','), 'updated_at': nowMs()},
+        where: 'id=?', whereArgs: [target.id]);
+    await audit(db, by, 'user_perms', '${target.username}: ${perms == null ? 'role default' : perms.length}');
+    DataBus.i.bump();
+  }
+
+  static Future<bool> hasOwner() async {
+    final db = await AppDb.get();
+    return (Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM users')) ?? 0) > 0;
+  }
+
+  static Future<AppUser> createOwner({
+    required String shop,
+    required String name,
+    required String username,
+    required String password,
+    String? id,
+    bool cloud = false,
+  }) async {
+    final db = await AppDb.get();
+    final id0 = id ?? newId();
+    final salt = newSalt();
+    final now = nowMs();
+    await db.insert('users', {
+      'id': id0,
+      'username': username.trim().toLowerCase(),
+      'display_name': name,
+      'role': Role.owner.name,
+      'salt': salt,
+      'pass_hash': hashPassword(password, salt),
+      'active': 1,
+      'cloud': cloud ? 1 : 0,
+      'created_at': now,
+      'updated_at': now,
+    });
+    await setSetting('shop_name', shop);
+    return AppUser(
+      id: id0,
+      username: username.trim().toLowerCase(),
+      displayName: name,
+      role: Role.owner,
+      active: true,
+      cloud: cloud,
+    );
+  }
+
+  static Future<AppUser?> login(String username, String password) async {
+    final db = await AppDb.get();
+    final r = await db.query('users',
+        where: 'username=? AND active=1', whereArgs: [username.trim().toLowerCase()]);
+    if (r.isEmpty) return null;
+    final row = r.first;
+    if (hashPassword(password, row['salt'] as String) != row['pass_hash']) return null;
+    return _user(row);
+  }
+
+  static Future<AppUser?> userById(String id) async {
+    final db = await AppDb.get();
+    final r = await db.query('users', where: 'id=?', whereArgs: [id]);
+    return r.isEmpty ? null : _user(r.first);
+  }
+
+  static Future<List<AppUser>> users() async {
+    final db = await AppDb.get();
+    final r = await db.query('users', orderBy: 'role, display_name COLLATE NOCASE');
+    return r.map(_user).toList();
+  }
+
+  static Future<void> addUser({
+    required String name,
+    required String username,
+    required String password,
+    required Role role,
+    required AppUser by,
+  }) async {
+    final db = await AppDb.get();
+    final u = username.trim().toLowerCase();
+    final exists = await db.query('users', where: 'username=?', whereArgs: [u]);
+    if (exists.isNotEmpty) throw const AppError('username_taken');
+    final salt = newSalt();
+    final now = nowMs();
+    await db.insert('users', {
+      'id': newId(),
+      'username': u,
+      'display_name': name,
+      'role': role.name,
+      'salt': salt,
+      'pass_hash': hashPassword(password, salt),
+      'active': 1,
+      'created_at': now,
+      'updated_at': now,
+    });
+    await audit(db, by, 'user_add', '$u (${role.name})');
+    DataBus.i.bump();
+  }
+
+  static Future<void> setUserActive(AppUser target, bool active, AppUser by) async {
+    if (target.role == Role.owner) throw const AppError('cannot_disable_owner');
+    final db = await AppDb.get();
+    await db.update('users', {'active': active ? 1 : 0, 'updated_at': nowMs()},
+        where: 'id=?', whereArgs: [target.id]);
+    await audit(db, by, active ? 'user_enable' : 'user_disable', target.username);
+    DataBus.i.bump();
+  }
+
+  static Future<void> resetPassword(AppUser target, String password, AppUser by) async {
+    final db = await AppDb.get();
+    final salt = newSalt();
+    await db.update(
+        'users', {'salt': salt, 'pass_hash': hashPassword(password, salt), 'updated_at': nowMs()},
+        where: 'id=?', whereArgs: [target.id]);
+    await audit(db, by, 'user_pw_reset', target.username);
+  }
+
+  static Future<void> changePassword(AppUser u, String oldPw, String newPw) async {
+    final db = await AppDb.get();
+    final r = await db.query('users', where: 'id=?', whereArgs: [u.id]);
+    if (r.isEmpty) throw const AppError('error');
+    final row = r.first;
+    if (hashPassword(oldPw, row['salt'] as String) != row['pass_hash']) {
+      throw const AppError('bad_old_password');
+    }
+    final salt = newSalt();
+    await db.update(
+        'users', {'salt': salt, 'pass_hash': hashPassword(newPw, salt), 'updated_at': nowMs()},
+        where: 'id=?', whereArgs: [u.id]);
+    await audit(db, u, 'pw_change');
+  }
+
+  static Future<List<Map<String, Object?>>> auditLog({int limit = 200}) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT a.*, u.display_name AS who FROM audit_log a
+      LEFT JOIN users u ON u.id = a.user_id
+      ORDER BY a.created_at DESC LIMIT ?''', [limit]);
+  }
+
+  // ---------------- products ----------------
+  static const String _prodSelect = '''
+    SELECT p.*,
+      COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock,
+      COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value
+    FROM products p''';
+
+  static Future<List<Product>> products({String q = ''}) async {
+    final db = await AppDb.get();
+    final text = q.trim();
+    final rows = text.isEmpty
+        ? await db.rawQuery('$_prodSelect WHERE p.active=1 ORDER BY p.name COLLATE NOCASE')
+        : await db.rawQuery(
+            '$_prodSelect WHERE p.active=1 AND (p.name LIKE ? OR p.code LIKE ? OR p.category LIKE ?) '
+            'ORDER BY p.name COLLATE NOCASE',
+            ['%$text%', '%$text%', '%$text%']);
+    return rows.map(Product.fromRow).toList();
+  }
+
+  static Future<Product?> productByCode(String code) async {
+    final db = await AppDb.get();
+    final rows = await db.rawQuery(
+        '$_prodSelect WHERE p.active=1 AND p.id IN (SELECT product_id FROM product_codes WHERE code=?)',
+        [code.trim()]);
+    return rows.isEmpty ? null : Product.fromRow(rows.first);
+  }
+
+  static Future<List<ProductUnit>> customUnits(String productId) async {
+    final db = await AppDb.get();
+    final r = await db.query('product_units',
+        where: 'product_id=?', whereArgs: [productId], orderBy: 'base_qty');
+    return r.map((e) => ProductUnit(e['name'] as String, e['base_qty'] as int)).toList();
+  }
+
+  /// Base unit (g / ml / pc) plus the shop's own units (kg, tin, heap...), smallest first.
+  static Future<List<ProductUnit>> unitsFor(Product p) async {
+    final custom = await customUnits(p.id);
+    final all = [ProductUnit(p.baseUnit, 1), ...custom];
+    all.sort((a, b) => a.baseQty.compareTo(b.baseQty));
+    return all;
+  }
+
+  static Future<String> _freshCode(DatabaseExecutor ex) async {
+    while (true) {
+      final c = newInternalCode();
+      final r = await ex.query('product_codes', where: 'code=?', whereArgs: [c]);
+      if (r.isEmpty) return c;
+    }
+  }
+
+  static Future<String> saveProduct({
+    String? id,
+    required String name,
+    String? category,
+    required String baseUnit,
+    required int price,
+    required int priceQty,
+    required int reorder,
+    required List<ProductUnit> units,
+    String? factoryCode,
+    required AppUser by,
+  }) async {
+    final db = await AppDb.get();
+    final now = nowMs();
+    final isNew = id == null;
+    final fc = (factoryCode ?? '').trim();
+    final String pid = id ?? newId();
+    await db.transaction((txn) async {
+      if (isNew) {
+        final code = await _freshCode(txn);
+        await txn.insert('products', {
+          'id': pid,
+          'name': name,
+          'category': category,
+          'base_unit': baseUnit,
+          'code': code,
+          'price': price,
+          'price_qty': priceQty,
+          'reorder_level': reorder,
+          'active': 1,
+          'labeled_at': fc.isEmpty ? null : now,
+          'created_at': now,
+          'updated_at': now,
+        });
+        await txn.insert('product_codes', {'code': code, 'product_id': pid});
+        if (fc.isNotEmpty) {
+          // The item already carries a manufacturer barcode: scanning it finds this product too.
+          final used = await txn.query('product_codes', where: 'code=?', whereArgs: [fc]);
+          if (used.isNotEmpty) throw const AppError('code_in_use');
+          await txn.insert('product_codes', {'code': fc, 'product_id': pid});
+        }
+      } else {
+        await txn.update(
+            'products',
+            {
+              'name': name,
+              'category': category,
+              'price': price,
+              'price_qty': priceQty,
+              'reorder_level': reorder,
+              'updated_at': now,
+            },
+            where: 'id=?',
+            whereArgs: [pid]);
+        await txn.delete('product_units', where: 'product_id=?', whereArgs: [pid]);
+      }
+      for (final u in units.where((u) => u.baseQty > 1)) {
+        await txn.insert('product_units',
+            {'id': newId(), 'product_id': pid, 'name': u.name, 'base_qty': u.baseQty});
+      }
+      await audit(txn, by, isNew ? 'product_add' : 'product_edit', name);
+    });
+    DataBus.i.bump();
+    return pid;
+  }
+
+  /// Hides the product from lists. Past sales and stock history are kept for the reports.
+  static Future<void> deactivateProduct(Product p, AppUser by) async {
+    final db = await AppDb.get();
+    await db.update('products', {'active': 0, 'updated_at': nowMs()}, where: 'id=?', whereArgs: [p.id]);
+    await audit(db, by, 'product_delete', p.name);
+    DataBus.i.bump();
+  }
+
+  static Future<void> linkCode(String productId, String code, AppUser by) async {
+    final db = await AppDb.get();
+    final c = code.trim();
+    final r = await db.query('product_codes', where: 'code=?', whereArgs: [c]);
+    if (r.isNotEmpty) throw const AppError('code_in_use');
+    await db.insert('product_codes', {'code': c, 'product_id': productId});
+    await db.rawUpdate('UPDATE products SET labeled_at=COALESCE(labeled_at, ?) WHERE id=?', [nowMs(), productId]);
+    await audit(db, by, 'code_link', c);
+    DataBus.i.bump();
+  }
+
+  // ---------------- labels ----------------
+  static Future<void> markLabeled(List<String> productIds) async {
+    if (productIds.isEmpty) return;
+    final db = await AppDb.get();
+    final marks = List.filled(productIds.length, '?').join(',');
+    await db.rawUpdate(
+        'UPDATE products SET labeled_at=COALESCE(labeled_at, ?) WHERE id IN ($marks)', [nowMs(), ...productIds]);
+    DataBus.i.bump();
+  }
+
+  static Future<List<LabelEntry>> labelQueue() async {
+    final db = await AppDb.get();
+    final rows = await db.rawQuery('''
+      SELECT p.*, q.copies AS copies,
+        COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock,
+        COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value
+      FROM label_queue q JOIN products p ON p.id = q.product_id
+      WHERE p.active=1 ORDER BY p.name COLLATE NOCASE''');
+    return rows.map((r) => LabelEntry(Product.fromRow(r), r['copies'] as int)).toList();
+  }
+
+  static Future<int> labelQueueCount() async {
+    final db = await AppDb.get();
+    return Sqflite.firstIntValue(await db.rawQuery(
+            'SELECT COALESCE(SUM(q.copies),0) FROM label_queue q JOIN products p ON p.id=q.product_id WHERE p.active=1')) ??
+        0;
+  }
+
+  /// Adds [copies] to the product's place in the queue (max 600 per product).
+  static Future<void> queueLabels(String productId, int copies) async {
+    final db = await AppDb.get();
+    final cur = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT copies FROM label_queue WHERE product_id=?', [productId])) ??
+        0;
+    final n = (cur + copies).clamp(1, 600).toInt();
+    await db.insert('label_queue', {'product_id': productId, 'copies': n},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+    DataBus.i.bump();
+  }
+
+  static Future<void> setQueueCopies(String productId, int copies) async {
+    final db = await AppDb.get();
+    if (copies <= 0) {
+      await db.delete('label_queue', where: 'product_id=?', whereArgs: [productId]);
+    } else {
+      await db.insert('label_queue', {'product_id': productId, 'copies': copies.clamp(1, 600).toInt()},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    DataBus.i.bump();
+  }
+
+  static Future<void> clearLabelQueue() async {
+    final db = await AppDb.get();
+    await db.delete('label_queue');
+    DataBus.i.bump();
+  }
+
+  // ---------------- stock ----------------
+  static Future<void> stockIn({
+    required String productId,
+    required int qty,
+    required int totalCost,
+    String? note,
+    String? supplierId,
+    int paidNow = 0,
+    String payMethod = 'cash',
+    String? payRef,
+    int? expiry,
+    required AppUser by,
+  }) async {
+    if (qty <= 0) throw const AppError('bad_qty');
+    if (paidNow > totalCost) throw const AppError('pay_too_much');
+    final db = await AppDb.get();
+    final now = nowMs();
+    await db.transaction((txn) async {
+      await txn.insert('stock_moves', {
+        'id': newId(),
+        'product_id': productId,
+        'kind': 'in',
+        'qty': qty,
+        'value': totalCost,
+        'note': note,
+        'expiry': expiry,
+        'user_id': by.id,
+        'created_at': now,
+      });
+      if (supplierId != null && totalCost > 0) {
+        // The purchase adds to what we owe; whatever we pay today reduces it again.
+        await txn.insert('supplier_ledger', {
+          'id': newId(),
+          'supplier_id': supplierId,
+          'amount': totalCost,
+          'kind': 'purchase',
+          'note': note,
+          'user_id': by.id,
+          'created_at': now,
+        });
+        if (paidNow > 0) {
+          await txn.insert('supplier_ledger', {
+            'id': newId(),
+            'supplier_id': supplierId,
+            'amount': -paidNow,
+            'kind': 'payment',
+            'note': note,
+            'user_id': by.id,
+            'created_at': now,
+          });
+          await txn.insert('supplier_payments', {
+            'id': newId(),
+            'supplier_id': supplierId,
+            'method': payMethod,
+            'amount': paidNow,
+            'ref': payRef,
+            'user_id': by.id,
+            'created_at': now,
+          });
+        }
+      }
+    });
+    DataBus.i.bump();
+  }
+
+  /// Staff counted the shelf: record the difference as an adjustment (loss or gain).
+  static Future<void> setStockCount({
+    required Product p,
+    required int actual,
+    String? reason,
+    required AppUser by,
+  }) async {
+    final delta = actual - p.stock;
+    if (delta == 0) return;
+    final value = p.stock > 0 ? ((p.stockValue * delta) / p.stock).round() : 0;
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      await txn.insert('stock_moves', {
+        'id': newId(),
+        'product_id': p.id,
+        'kind': 'adjust',
+        'qty': delta,
+        'value': value,
+        'note': reason,
+        'user_id': by.id,
+        'created_at': nowMs(),
+      });
+      await audit(txn, by, 'stock_adjust', '${p.name}: $delta');
+    });
+    DataBus.i.bump();
+  }
+
+  /// Weighted-average cost of [qty] units, taken from the stock ledger.
+  static Future<int> _costFor(DatabaseExecutor ex, String pid, int qty) async {
+    final r = (await ex.rawQuery(
+            'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE product_id=?',
+            [pid]))
+        .first;
+    final q = r['q'] as int;
+    final v = r['v'] as int;
+    if (q > 0 && v > 0) return (v * qty + q ~/ 2) ~/ q;
+    final last = await ex.rawQuery(
+        "SELECT qty, value FROM stock_moves WHERE product_id=? AND kind='in' ORDER BY created_at DESC LIMIT 1",
+        [pid]);
+    if (last.isNotEmpty) {
+      final lq = last.first['qty'] as int;
+      final lv = last.first['value'] as int;
+      if (lq > 0) return (lv * qty + lq ~/ 2) ~/ lq;
+    }
+    return 0;
+  }
+
+  // ---------------- sales ----------------
+  static Future<String> createSale({
+    required List<SaleLine> lines,
+    required List<PaymentInput> payments,
+    String? customerId,
+    int? dueAt,
+    required AppUser user,
+  }) async {
+    final db = await AppDb.get();
+    final block = (await getSetting('block_oversell')) == '1';
+    final total = lines.fold<int>(0, (s, l) => s + l.total);
+    final paid = payments.fold<int>(0, (s, p) => s + p.amount);
+    if (paid > total) throw const AppError('pay_too_much');
+    final credit = total - paid;
+    if (credit > 0 && customerId == null) throw const AppError('need_customer');
+
+    final saleId = await db.transaction<String>((txn) async {
+      if (block) {
+        final need = <String, int>{};
+        for (final l in lines) {
+          need[l.product.id] = (need[l.product.id] ?? 0) + l.qty;
+        }
+        for (final e in need.entries) {
+          final have = Sqflite.firstIntValue(await txn.rawQuery(
+                  'SELECT COALESCE(SUM(qty),0) FROM stock_moves WHERE product_id=?', [e.key])) ??
+              0;
+          if (e.value > have) throw const AppError('insufficient_stock');
+        }
+      }
+      if (credit > 0) {
+        final cust = (await txn.query('customers', where: 'id=?', whereArgs: [customerId])).first;
+        final limit = cust['credit_limit'] as int;
+        final bal = Sqflite.firstIntValue(await txn.rawQuery(
+                'SELECT COALESCE(SUM(amount),0) FROM credit_ledger WHERE customer_id=?',
+                [customerId])) ??
+            0;
+        if (limit > 0 && bal + credit > limit && !user.has(Perm.creditOverride)) {
+          throw const AppError('credit_limit');
+        }
+      }
+      final id = newId();
+      final now = nowMs();
+      await txn.insert('sales', {
+        'id': id,
+        'user_id': user.id,
+        'customer_id': customerId,
+        'total': total,
+        'status': 'done',
+        'created_at': now,
+      });
+      for (final l in lines) {
+        final cost = await _costFor(txn, l.product.id, l.qty);
+        await txn.insert('sale_items', {
+          'id': newId(),
+          'sale_id': id,
+          'product_id': l.product.id,
+          'qty': l.qty,
+          'line_total': l.total,
+          'cost': cost,
+        });
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': l.product.id,
+          'kind': 'sale',
+          'qty': -l.qty,
+          'value': -cost,
+          'ref_id': id,
+          'user_id': user.id,
+          'created_at': now,
+        });
+      }
+      for (final p in payments.where((p) => p.amount > 0)) {
+        await txn.insert('payments', {
+          'id': newId(),
+          'sale_id': id,
+          'customer_id': customerId,
+          'method': p.method,
+          'amount': p.amount,
+          'ref': p.ref,
+          'user_id': user.id,
+          'created_at': now,
+        });
+      }
+      if (credit > 0) {
+        await txn.insert('credit_ledger', {
+          'id': newId(),
+          'customer_id': customerId,
+          'sale_id': id,
+          'amount': credit,
+          'due_at': dueAt,
+          'user_id': user.id,
+          'created_at': now,
+        });
+      }
+      return id;
+    });
+    DataBus.i.bump();
+    return saleId;
+  }
+
+  static Future<void> voidSale(String saleId, String reason, AppUser by) async {
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final s = (await txn.query('sales', where: 'id=?', whereArgs: [saleId])).first;
+      if (s['status'] != 'done') return;
+      await txn.update('sales', {'status': 'void'}, where: 'id=?', whereArgs: [saleId]);
+      final moves =
+          await txn.query('stock_moves', where: "ref_id=? AND kind='sale'", whereArgs: [saleId]);
+      for (final m in moves) {
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': m['product_id'],
+          'kind': 'void',
+          'qty': -(m['qty'] as int),
+          'value': -(m['value'] as int),
+          'ref_id': saleId,
+          'note': reason,
+          'user_id': by.id,
+          'created_at': nowMs(),
+        });
+      }
+      final cl = await txn.query('credit_ledger', where: 'sale_id=?', whereArgs: [saleId]);
+      for (final c in cl) {
+        await txn.insert('credit_ledger', {
+          'id': newId(),
+          'customer_id': c['customer_id'],
+          'sale_id': saleId,
+          'amount': -(c['amount'] as int),
+          'note': 'void',
+          'user_id': by.id,
+          'created_at': nowMs(),
+        });
+      }
+      await audit(txn, by, 'sale_void', '$saleId: $reason');
+    });
+    DataBus.i.bump();
+  }
+
+  static Future<Map<String, List<Map<String, Object?>>>> saleDetail(String saleId) async {
+    final db = await AppDb.get();
+    final items = await db.rawQuery('''
+      SELECT p.name AS name, p.base_unit AS base_unit, i.qty AS qty, i.line_total AS total
+      FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id=?''', [saleId]);
+    final pays = await db.query('payments', where: 'sale_id=?', whereArgs: [saleId]);
+    return {'items': items, 'pays': pays};
+  }
+
+  static Future<List<Map<String, Object?>>> stockMoves(String productId, {int limit = 100}) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT m.*, u.display_name AS who FROM stock_moves m
+      LEFT JOIN users u ON u.id = m.user_id
+      WHERE m.product_id=? ORDER BY m.created_at DESC LIMIT ?''', [productId, limit]);
+  }
+
+  static Future<List<Map<String, Object?>>> recentSales(int limit) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT s.*, u.display_name AS cashier, c.name AS customer
+      FROM sales s
+      LEFT JOIN users u ON u.id = s.user_id
+      LEFT JOIN customers c ON c.id = s.customer_id
+      ORDER BY s.created_at DESC LIMIT ?''', [limit]);
+  }
+
+  // ---------------- customers ----------------
+  static Future<List<Customer>> customers() async {
+    final db = await AppDb.get();
+    final r = await db.rawQuery('''
+      SELECT c.*, COALESCE((SELECT SUM(amount) FROM credit_ledger l WHERE l.customer_id=c.id),0) AS balance
+      FROM customers c WHERE c.active=1
+      ORDER BY balance DESC, c.name COLLATE NOCASE''');
+    return r.map(Customer.fromRow).toList();
+  }
+
+  static Future<Customer> addCustomer(String name, String? phone, int limit, AppUser by) async {
+    final db = await AppDb.get();
+    final id = newId();
+    await db.insert('customers', {
+      'id': id,
+      'name': name,
+      'phone': phone,
+      'credit_limit': limit,
+      'active': 1,
+      'created_at': nowMs(),
+    });
+    await audit(db, by, 'customer_add', name);
+    DataBus.i.bump();
+    return Customer(id: id, name: name, phone: phone, creditLimit: limit, balance: 0);
+  }
+
+  static Future<Customer> updateCustomer(
+      Customer c, String name, String? phone, int limit, AppUser by) async {
+    final db = await AppDb.get();
+    await db.update('customers', {'name': name, 'phone': phone, 'credit_limit': limit},
+        where: 'id=?', whereArgs: [c.id]);
+    await audit(db, by, 'customer_edit', name);
+    DataBus.i.bump();
+    return Customer(id: c.id, name: name, phone: phone, creditLimit: limit, balance: c.balance);
+  }
+
+  static Future<List<Map<String, Object?>>> ledger(String customerId) async {
+    final db = await AppDb.get();
+    return db.query('credit_ledger',
+        where: 'customer_id=?', whereArgs: [customerId], orderBy: 'created_at DESC');
+  }
+
+  static Future<void> receiveDebtPayment({
+    required String customerId,
+    required int amount,
+    required String method,
+    String? ref,
+    required AppUser by,
+  }) async {
+    if (amount <= 0) throw const AppError('bad_qty');
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final bal = Sqflite.firstIntValue(await txn.rawQuery(
+              'SELECT COALESCE(SUM(amount),0) FROM credit_ledger WHERE customer_id=?', [customerId])) ??
+          0;
+      if (amount > bal) throw const AppError('pay_too_much');
+      final now = nowMs();
+      await txn.insert('payments', {
+        'id': newId(),
+        'sale_id': null,
+        'customer_id': customerId,
+        'method': method,
+        'amount': amount,
+        'ref': ref,
+        'user_id': by.id,
+        'created_at': now,
+      });
+      await txn.insert('credit_ledger', {
+        'id': newId(),
+        'customer_id': customerId,
+        'sale_id': null,
+        'amount': -amount,
+        'note': 'payment',
+        'user_id': by.id,
+        'created_at': now,
+      });
+    });
+    DataBus.i.bump();
+  }
+
+  // ---------------- reports ----------------
+  static Future<Summary> summary(int from, int to) async {
+    final db = await AppDb.get();
+    final out = Summary();
+    final a = (await db.rawQuery(
+            "SELECT COALESCE(SUM(total),0) AS t, COUNT(*) AS c FROM sales WHERE status='done' AND created_at>=? AND created_at<?",
+            [from, to]))
+        .first;
+    out.sales = a['t'] as int;
+    out.count = a['c'] as int;
+    final pr = (await db.rawQuery(
+            "SELECT COALESCE(SUM(i.line_total - i.cost),0) AS p FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
+            [from, to]))
+        .first;
+    out.profit = pr['p'] as int;
+    final pm = await db.rawQuery(
+        "SELECT m.method AS method, COALESCE(SUM(m.amount),0) AS amt FROM payments m JOIN sales s ON s.id=m.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<? GROUP BY m.method",
+        [from, to]);
+    for (final r in pm) {
+      out.byMethod[r['method'] as String] = r['amt'] as int;
+    }
+    out.credit = out.sales - out.byMethod.values.fold<int>(0, (x, y) => x + y);
+    final dp = await db.rawQuery(
+        'SELECT method, COALESCE(SUM(amount),0) AS amt FROM payments WHERE sale_id IS NULL AND created_at>=? AND created_at<? GROUP BY method',
+        [from, to]);
+    for (final r in dp) {
+      out.debtByMethod[r['method'] as String] = r['amt'] as int;
+    }
+    out.debtCollected = out.debtByMethod.values.fold<int>(0, (x, y) => x + y);
+    final op = await db.rawQuery(
+        'SELECT method, COALESCE(SUM(amount),0) AS amt FROM order_payments WHERE created_at>=? AND created_at<? GROUP BY method',
+        [from, to]);
+    for (final r in op) {
+      out.orderByMethod[r['method'] as String] = r['amt'] as int;
+    }
+    final ep = await db.rawQuery(
+        'SELECT method, COALESCE(SUM(amount),0) AS amt FROM expenses WHERE created_at>=? AND created_at<? GROUP BY method',
+        [from, to]);
+    for (final r in ep) {
+      out.expenseByMethod[r['method'] as String] = r['amt'] as int;
+    }
+    out.expenses = out.expenseByMethod.values.fold<int>(0, (x, y) => x + y);
+    final sp = await db.rawQuery(
+        'SELECT method, COALESCE(SUM(amount),0) AS amt FROM supplier_payments WHERE created_at>=? AND created_at<? GROUP BY method',
+        [from, to]);
+    for (final r in sp) {
+      out.supplierByMethod[r['method'] as String] = r['amt'] as int;
+    }
+    return out;
+  }
+
+  static Future<List<Map<String, Object?>>> topProducts(int from, int to, {int limit = 5}) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT p.name AS name, p.base_unit AS base_unit, SUM(i.qty) AS qty, SUM(i.line_total) AS revenue
+      FROM sale_items i
+      JOIN sales s ON s.id=i.sale_id
+      JOIN products p ON p.id=i.product_id
+      WHERE s.status='done' AND s.created_at>=? AND s.created_at<?
+      GROUP BY p.id ORDER BY revenue DESC LIMIT ?''', [from, to, limit]);
+  }
+
+  static Future<int> totalOwed() async {
+    final db = await AppDb.get();
+    return Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COALESCE(SUM(amount),0) FROM credit_ledger')) ??
+        0;
+  }
+
+  // ---------------- special orders ----------------
+  static Future<List<SpecialOrder>> orders() async {
+    final db = await AppDb.get();
+    final r = await db.rawQuery('''
+      SELECT o.*, COALESCE((SELECT SUM(amount) FROM order_payments p WHERE p.order_id=o.id),0) AS paid
+      FROM special_orders o ORDER BY o.created_at DESC''');
+    return r.map(SpecialOrder.fromRow).toList();
+  }
+
+  static Future<String> addOrder({
+    required String customerName,
+    String? phone,
+    required String description,
+    required int price,
+    int deposit = 0,
+    String depositMethod = 'cash',
+    String? ref,
+    int? dueAt,
+    required AppUser by,
+  }) async {
+    if (price > 0 && deposit > price) throw const AppError('pay_too_much');
+    final db = await AppDb.get();
+    final id = newId();
+    final now = nowMs();
+    await db.transaction((txn) async {
+      await txn.insert('special_orders', {
+        'id': id,
+        'customer_name': customerName,
+        'phone': phone,
+        'description': description,
+        'price': price,
+        'due_at': dueAt,
+        'status': 'requested',
+        'user_id': by.id,
+        'created_at': now,
+        'updated_at': now,
+      });
+      if (deposit > 0) {
+        await txn.insert('order_payments', {
+          'id': newId(),
+          'order_id': id,
+          'method': depositMethod,
+          'amount': deposit,
+          'ref': ref,
+          'user_id': by.id,
+          'created_at': now,
+        });
+      }
+      await audit(txn, by, 'order_add', customerName);
+    });
+    DataBus.i.bump();
+    return id;
+  }
+
+  static Future<List<Map<String, Object?>>> orderPayments(String orderId) async {
+    final db = await AppDb.get();
+    return db.query('order_payments',
+        where: 'order_id=?', whereArgs: [orderId], orderBy: 'created_at DESC');
+  }
+
+  static Future<void> addOrderPayment({
+    required String orderId,
+    required int amount,
+    required String method,
+    String? ref,
+    required AppUser by,
+  }) async {
+    if (amount <= 0) throw const AppError('bad_qty');
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final o = (await txn.query('special_orders', where: 'id=?', whereArgs: [orderId])).first;
+      final price = o['price'] as int;
+      final paid = Sqflite.firstIntValue(await txn.rawQuery(
+              'SELECT COALESCE(SUM(amount),0) FROM order_payments WHERE order_id=?', [orderId])) ??
+          0;
+      if (price > 0 && amount > price - paid) throw const AppError('pay_too_much');
+      await txn.insert('order_payments', {
+        'id': newId(),
+        'order_id': orderId,
+        'method': method,
+        'amount': amount,
+        'ref': ref,
+        'user_id': by.id,
+        'created_at': nowMs(),
+      });
+    });
+    DataBus.i.bump();
+  }
+
+  static Future<void> setOrderStatus(String orderId, String status, AppUser by) async {
+    final db = await AppDb.get();
+    await db.update('special_orders', {'status': status, 'updated_at': nowMs()},
+        where: 'id=?', whereArgs: [orderId]);
+    await audit(db, by, 'order_$status', orderId);
+    DataBus.i.bump();
+  }
+
+  // ---------------- expenses ----------------
+  static Future<void> addExpense({
+    required String category,
+    required int amount,
+    required String method,
+    String? note,
+    required AppUser by,
+  }) async {
+    if (amount <= 0) throw const AppError('bad_qty');
+    final db = await AppDb.get();
+    await db.insert('expenses', {
+      'id': newId(),
+      'category': category,
+      'amount': amount,
+      'method': method,
+      'note': note,
+      'user_id': by.id,
+      'created_at': nowMs(),
+    });
+    DataBus.i.bump();
+  }
+
+  static Future<List<Map<String, Object?>>> expenses({int limit = 300}) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT e.*, u.display_name AS who FROM expenses e
+      LEFT JOIN users u ON u.id = e.user_id
+      ORDER BY e.created_at DESC LIMIT ?''', [limit]);
+  }
+
+  static Future<void> deleteExpense(String id, String label, AppUser by) async {
+    final db = await AppDb.get();
+    await db.delete('expenses', where: 'id=?', whereArgs: [id]);
+    await audit(db, by, 'expense_delete', label);
+    DataBus.i.bump();
+  }
+
+  // ---------------- suppliers ----------------
+  static Future<List<Supplier>> suppliers() async {
+    final db = await AppDb.get();
+    final r = await db.rawQuery('''
+      SELECT s.*, COALESCE((SELECT SUM(amount) FROM supplier_ledger l WHERE l.supplier_id=s.id),0) AS balance
+      FROM suppliers s WHERE s.active=1
+      ORDER BY balance DESC, s.name COLLATE NOCASE''');
+    return r.map(Supplier.fromRow).toList();
+  }
+
+  static Future<Supplier> addSupplier(String name, String? phone, AppUser by) async {
+    final db = await AppDb.get();
+    final id = newId();
+    await db.insert('suppliers', {
+      'id': id,
+      'name': name,
+      'phone': phone,
+      'active': 1,
+      'created_at': nowMs(),
+    });
+    await audit(db, by, 'supplier_add', name);
+    DataBus.i.bump();
+    return Supplier(id: id, name: name, phone: phone, balance: 0);
+  }
+
+  static Future<List<Map<String, Object?>>> supplierLedger(String supplierId) async {
+    final db = await AppDb.get();
+    return db.query('supplier_ledger',
+        where: 'supplier_id=?', whereArgs: [supplierId], orderBy: 'created_at DESC');
+  }
+
+  static Future<void> paySupplier({
+    required String supplierId,
+    required int amount,
+    required String method,
+    String? ref,
+    required AppUser by,
+  }) async {
+    if (amount <= 0) throw const AppError('bad_qty');
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final bal = Sqflite.firstIntValue(await txn.rawQuery(
+              'SELECT COALESCE(SUM(amount),0) FROM supplier_ledger WHERE supplier_id=?', [supplierId])) ??
+          0;
+      if (amount > bal) throw const AppError('pay_too_much');
+      final now = nowMs();
+      await txn.insert('supplier_payments', {
+        'id': newId(),
+        'supplier_id': supplierId,
+        'method': method,
+        'amount': amount,
+        'ref': ref,
+        'user_id': by.id,
+        'created_at': now,
+      });
+      await txn.insert('supplier_ledger', {
+        'id': newId(),
+        'supplier_id': supplierId,
+        'amount': -amount,
+        'kind': 'payment',
+        'user_id': by.id,
+        'created_at': now,
+      });
+    });
+    DataBus.i.bump();
+  }
+
+  static Future<int> totalSupplierOwed() async {
+    final db = await AppDb.get();
+    return Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COALESCE(SUM(amount),0) FROM supplier_ledger')) ??
+        0;
+  }
+
+  // ---------------- overdue credit ----------------
+  /// customer id -> credit that is past its due date and still unpaid.
+  /// Payments are applied to the oldest credit first (an approximation that is right in nearly every case).
+  static Future<Map<String, int>> overdue() async {
+    final db = await AppDb.get();
+    final rows = await db.rawQuery(
+        'SELECT customer_id, amount, due_at FROM credit_ledger ORDER BY customer_id, created_at, id');
+    final credits = <String, List<List<int>>>{};
+    final paid = <String, int>{};
+    for (final r in rows) {
+      final c = r['customer_id'] as String;
+      final a = r['amount'] as int;
+      if (a > 0) {
+        (credits[c] ??= []).add([a, (r['due_at'] as int?) ?? 0]);
+      } else {
+        paid[c] = (paid[c] ?? 0) - a;
+      }
+    }
+    final now = nowMs();
+    final out = <String, int>{};
+    credits.forEach((c, list) {
+      var pay = paid[c] ?? 0;
+      var late = 0;
+      for (final e in list) {
+        final settled = pay < e[0] ? pay : e[0];
+        pay -= settled;
+        final unpaid = e[0] - settled;
+        if (unpaid > 0 && e[1] > 0 && e[1] < now) late += unpaid;
+      }
+      if (late > 0) out[c] = late;
+    });
+    return out;
+  }
+
+  // ---------------- expiry ----------------
+  /// Stock that has expired or expires within [withinDays]. Stock is assumed to be sold oldest-first,
+  /// so what is left on the shelf belongs to the newest purchases.
+  static Future<List<ExpiringLot>> expiringLots({int withinDays = 30, String? productId}) async {
+    final db = await AppDb.get();
+    final horizon = DateTime.now().add(Duration(days: withinDays)).millisecondsSinceEpoch;
+    final ids = productId != null
+        ? [productId]
+        : (await db.rawQuery(
+                "SELECT DISTINCT m.product_id AS id FROM stock_moves m JOIN products p ON p.id=m.product_id WHERE m.kind='in' AND m.expiry IS NOT NULL AND p.active=1"))
+            .map((r) => r['id'] as String)
+            .toList();
+    final out = <ExpiringLot>[];
+    for (final id in ids) {
+      final info = await db.rawQuery(
+          'SELECT p.name AS name, p.base_unit AS bu, COALESCE((SELECT SUM(qty) FROM stock_moves WHERE product_id=p.id),0) AS stock FROM products p WHERE p.id=?',
+          [id]);
+      if (info.isEmpty) continue;
+      var left = info.first['stock'] as int;
+      if (left <= 0) continue;
+      final lots = await db.rawQuery(
+          "SELECT qty, expiry FROM stock_moves WHERE product_id=? AND kind='in' ORDER BY created_at DESC", [id]);
+      for (final l in lots) {
+        if (left <= 0) break;
+        final q = l['qty'] as int;
+        final take = q < left ? q : left;
+        final exp = l['expiry'] as int?;
+        if (exp != null && exp <= horizon && take > 0) {
+          out.add(ExpiringLot(id, info.first['name'] as String, info.first['bu'] as String, take, exp));
+        }
+        left -= take;
+      }
+    }
+    out.sort((a, b) => a.expiry.compareTo(b.expiry));
+    return out;
+  }
+
+  // ---------------- cash drawer shifts ----------------
+  static Future<void> addShift({
+    required int expected,
+    required int counted,
+    String? note,
+    required AppUser by,
+  }) async {
+    final db = await AppDb.get();
+    await db.insert('shifts', {
+      'id': newId(),
+      'expected': expected,
+      'counted': counted,
+      'variance': counted - expected,
+      'note': note,
+      'user_id': by.id,
+      'created_at': nowMs(),
+    });
+    await audit(db, by, 'shift_close', 'variance ${counted - expected}');
+    DataBus.i.bump();
+  }
+
+  static Future<List<Map<String, Object?>>> shifts({int limit = 30}) async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT s.*, u.display_name AS who FROM shifts s
+      LEFT JOIN users u ON u.id = s.user_id
+      ORDER BY s.created_at DESC LIMIT ?''', [limit]);
+  }
+}
