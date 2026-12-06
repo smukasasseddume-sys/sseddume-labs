@@ -308,11 +308,15 @@ class Repo {
           await txn.insert('product_codes', {'code': fc, 'product_id': pid});
         }
       } else {
+        final cur = (await txn.query('products', columns: ['base_unit'], where: 'id=?', whereArgs: [pid])).first;
+        final changeUnit = cur['base_unit'] != baseUnit;
+        if (changeUnit && !await _hasNoRealHistory(txn, pid)) throw const AppError('unit_locked');
         await txn.update(
             'products',
             {
               'name': name,
               'category': category,
+              if (changeUnit) 'base_unit': baseUnit,
               'price': price,
               'price_qty': priceQty,
               'reorder_level': reorder,
@@ -500,6 +504,129 @@ class Repo {
     DataBus.i.bump();
   }
 
+
+  // ---------------- correcting a wrong stock entry ----------------
+  /// A stock-in row counts as "replaced" once an 'in_void' row points at it.
+  static const _notReplaced =
+      "NOT EXISTS (SELECT 1 FROM stock_moves v WHERE v.kind='in_void' AND v.ref_id = %T%.id)";
+
+  /// Ids of the stock-in entries of a product that were cancelled or replaced by a correction.
+  static Future<Set<String>> replacedEntryIds(String productId) async {
+    final db = await AppDb.get();
+    final r = await db.rawQuery(
+        "SELECT ref_id FROM stock_moves WHERE product_id=? AND kind='in_void' AND ref_id IS NOT NULL", [productId]);
+    return {for (final x in r) x['ref_id'] as String};
+  }
+
+  /// True when the product has no movements except stock entries that were cancelled or replaced.
+  static Future<bool> _hasNoRealHistory(DatabaseExecutor ex, String pid) async {
+    final r = await ex.rawQuery(
+        "SELECT COUNT(*) AS c FROM stock_moves m WHERE m.product_id=? AND NOT (m.kind='in_void' OR "
+        "(m.kind='in' AND ${_notReplaced.replaceAll('%T%', 'm').replaceFirst('NOT EXISTS', 'EXISTS')}))",
+        [pid]);
+    return (r.first['c'] as int) == 0;
+  }
+
+  static Future<bool> canChangeBaseUnit(String productId) async {
+    final db = await AppDb.get();
+    return _hasNoRealHistory(db, productId);
+  }
+
+  /// Cancels a wrong stock entry (or, with [newQty], replaces it by a corrected one).
+  /// History is never erased: the opposite movement is added next to the original line, and what we
+  /// owe the supplier changes by the difference in cost. Payments already made are left alone.
+  static Future<void> changeStockIn({
+    required String moveId,
+    int? newQty,
+    int? newCost,
+    String? note,
+    int? expiry,
+    required AppUser by,
+  }) async {
+    final db = await AppDb.get();
+    final now = nowMs();
+    await db.transaction((txn) async {
+      final rows = await txn.query('stock_moves', where: 'id=?', whereArgs: [moveId]);
+      if (rows.isEmpty) throw const AppError('bad_qty');
+      final m = rows.first;
+      if (m['kind'] != 'in') throw const AppError('bad_qty');
+      final done = await txn.query('stock_moves', where: "kind='in_void' AND ref_id=?", whereArgs: [moveId]);
+      if (done.isNotEmpty) throw const AppError('entry_already_changed');
+      final pid = m['product_id'] as String;
+      final oldQty = m['qty'] as int;
+      final oldCost = m['value'] as int;
+      final nq = newQty;
+      final replacing = nq != null;
+      if (nq != null && nq <= 0) throw const AppError('bad_qty');
+
+      // The goods must still be there: you cannot cancel stock that was already sold.
+      final cur = (await txn.rawQuery('SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE product_id=?', [pid]))
+          .first['q'] as int;
+      if (cur - oldQty + (nq ?? 0) < 0) throw const AppError('cannot_cancel_sold');
+
+      await txn.insert('stock_moves', {
+        'id': newId(),
+        'product_id': pid,
+        'kind': 'in_void',
+        'qty': -oldQty,
+        'value': -oldCost,
+        'ref_id': moveId,
+        'note': replacing ? 'corrected' : (note ?? 'cancelled'),
+        'user_id': by.id,
+        'created_at': now,
+      });
+
+      final at = m['created_at'] as int;
+      final cost = replacing ? (newCost ?? oldCost) : 0;
+      if (nq != null) {
+        // The corrected entry keeps the date of the original one.
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': pid,
+          'kind': 'in',
+          'qty': nq,
+          'value': cost,
+          'note': note ?? m['note'],
+          'expiry': expiry,
+          'user_id': by.id,
+          'created_at': at,
+        });
+      }
+
+      // What we owe the supplier: undo the old purchase line, and add the corrected one.
+      if (oldCost > 0 && (!replacing || cost != oldCost)) {
+        final led = await txn.query('supplier_ledger',
+            where: "kind='purchase' AND created_at=? AND amount=?", whereArgs: [at, oldCost], limit: 1);
+        if (led.isNotEmpty) {
+          final sup = led.first['supplier_id'] as String;
+          await txn.insert('supplier_ledger', {
+            'id': newId(),
+            'supplier_id': sup,
+            'amount': -oldCost,
+            'kind': 'purchase',
+            'note': replacing ? 'correction' : 'cancelled',
+            'user_id': by.id,
+            'created_at': at,
+          });
+          if (replacing && cost > 0) {
+            await txn.insert('supplier_ledger', {
+              'id': newId(),
+              'supplier_id': sup,
+              'amount': cost,
+              'kind': 'purchase',
+              'note': 'correction',
+              'user_id': by.id,
+              'created_at': at,
+            });
+          }
+        }
+      }
+      final p = (await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [pid])).first['name'];
+      await audit(txn, by, replacing ? 'stock_in_correct' : 'stock_in_cancel', '$p: $oldQty -> ${nq ?? 0}');
+    });
+    DataBus.i.bump();
+  }
+
   /// Weighted-average cost of [qty] units, taken from the stock ledger.
   static Future<int> _costFor(DatabaseExecutor ex, String pid, int qty) async {
     final r = (await ex.rawQuery(
@@ -510,7 +637,7 @@ class Repo {
     final v = r['v'] as int;
     if (q > 0 && v > 0) return (v * qty + q ~/ 2) ~/ q;
     final last = await ex.rawQuery(
-        "SELECT qty, value FROM stock_moves WHERE product_id=? AND kind='in' ORDER BY created_at DESC LIMIT 1",
+        "SELECT qty, value FROM stock_moves WHERE product_id=? AND kind='in' AND ${_notReplaced.replaceAll('%T%', 'stock_moves')} ORDER BY created_at DESC LIMIT 1",
         [pid]);
     if (last.isNotEmpty) {
       final lq = last.first['qty'] as int;
@@ -1085,7 +1212,7 @@ class Repo {
     final ids = productId != null
         ? [productId]
         : (await db.rawQuery(
-                "SELECT DISTINCT m.product_id AS id FROM stock_moves m JOIN products p ON p.id=m.product_id WHERE m.kind='in' AND m.expiry IS NOT NULL AND p.active=1"))
+                "SELECT DISTINCT m.product_id AS id FROM stock_moves m JOIN products p ON p.id=m.product_id WHERE m.kind='in' AND m.expiry IS NOT NULL AND p.active=1 AND ${_notReplaced.replaceAll('%T%', 'm')}"))
             .map((r) => r['id'] as String)
             .toList();
     final out = <ExpiringLot>[];
@@ -1097,7 +1224,7 @@ class Repo {
       var left = info.first['stock'] as int;
       if (left <= 0) continue;
       final lots = await db.rawQuery(
-          "SELECT qty, expiry FROM stock_moves WHERE product_id=? AND kind='in' ORDER BY created_at DESC", [id]);
+          "SELECT qty, expiry FROM stock_moves WHERE product_id=? AND kind='in' AND ${_notReplaced.replaceAll('%T%', 'stock_moves')} ORDER BY created_at DESC", [id]);
       for (final l in lots) {
         if (left <= 0) break;
         final q = l['qty'] as int;

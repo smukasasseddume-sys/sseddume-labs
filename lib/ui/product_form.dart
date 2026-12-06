@@ -27,6 +27,7 @@ class _ProductFormState extends State<ProductForm> {
   List<ProductUnit> _custom = [];
   int _perIdx = 0;
   bool _loading = true;
+  bool _unitFree = true; // the unit can change only while the product has no real stock history
 
   List<ProductUnit> get _all {
     final l = [ProductUnit(_base, 1), ..._custom];
@@ -74,6 +75,7 @@ class _ProductFormState extends State<ProductForm> {
       _base = p.baseUnit;
       _reorder.text = p.reorderLevel == 0 ? '' : '${p.reorderLevel}';
       _custom = await Repo.customUnits(p.id);
+      _unitFree = await Repo.canChangeBaseUnit(p.id);
       final all = _all;
       var idx = 0;
       for (var i = 0; i < all.length; i++) {
@@ -209,8 +211,13 @@ class _ProductFormState extends State<ProductForm> {
             ButtonSegment(value: 'pc', label: Text(t('u_pc'))),
           ],
           selected: {_base},
-          onSelectionChanged: isNew ? (s) => setState(() => _seed(s.first)) : null,
+          onSelectionChanged: (isNew || _unitFree) ? (s) => setState(() => _seed(s.first)) : null,
         ),
+        if (!isNew && !_unitFree)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(t('unit_locked'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          ),
         const SizedBox(height: 16),
         Text(t('units')),
         const SizedBox(height: 6),

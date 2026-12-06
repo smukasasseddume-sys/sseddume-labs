@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -58,14 +56,6 @@ class SseddumeApp extends StatelessWidget {
     return MaterialApp(
       title: 'Sseddume Labs',
       debugShowCheckedModeBanner: false,
-      // On a big PC screen the phone-style layout stays a comfortable width in the middle.
-      builder: (context, child) {
-        if (!Platform.isWindows || child == null) return child ?? const SizedBox.shrink();
-        return ColoredBox(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1000), child: child)),
-        );
-      },
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(

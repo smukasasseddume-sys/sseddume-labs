@@ -39,8 +39,29 @@ class _HomeShellState extends State<HomeShell> {
       const _Tab('more', Icons.menu, MoreScreen()),
     ];
     final idx = _i.clamp(0, tabs.length - 1).toInt();
+    final body = IndexedStack(index: idx, children: [for (final tab in tabs) tab.page]);
+    // A PC or tablet in landscape: menu on the left, the screen fills the rest.
+    final width = MediaQuery.of(context).size.width;
+    if (width >= 900) {
+      return Scaffold(
+        body: Row(children: [
+          NavigationRail(
+            selectedIndex: idx,
+            extended: width >= 1200,
+            minExtendedWidth: 190,
+            labelType: width >= 1200 ? NavigationRailLabelType.none : NavigationRailLabelType.all,
+            onDestinationSelected: (i) => setState(() => _i = i),
+            destinations: [
+              for (final tab in tabs) NavigationRailDestination(icon: Icon(tab.icon), label: Text(t(tab.key))),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: body),
+        ]),
+      );
+    }
     return Scaffold(
-      body: IndexedStack(index: idx, children: [for (final tab in tabs) tab.page]),
+      body: body,
       bottomNavigationBar: NavigationBar(
         selectedIndex: idx,
         labelBehavior: tabs.length > 5

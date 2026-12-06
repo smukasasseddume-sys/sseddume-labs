@@ -303,6 +303,9 @@ class QtyInput extends StatefulWidget {
 
   /// Quick amounts in base units (e.g. 10, 50, 100 grams) shown as one-tap chips.
   final List<int> quick;
+
+  /// Start with this amount (in base units) already typed in, in the largest unit that divides it evenly.
+  final int? initialBase;
   const QtyInput({
     super.key,
     required this.units,
@@ -310,6 +313,7 @@ class QtyInput extends StatefulWidget {
     this.initialUnit = 0,
     this.label,
     this.quick = const [],
+    this.initialBase,
   });
   @override
   State<QtyInput> createState() => _QtyInputState();
@@ -318,6 +322,20 @@ class QtyInput extends StatefulWidget {
 class _QtyInputState extends State<QtyInput> {
   late int _u = widget.initialUnit.clamp(0, widget.units.length - 1).toInt();
   final _c = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    final b = widget.initialBase;
+    if (b != null && b > 0) {
+      var idx = 0;
+      for (var i = 0; i < widget.units.length; i++) {
+        if (b % widget.units[i].baseQty == 0) idx = i;
+      }
+      _u = idx;
+      _c.text = '${b ~/ widget.units[idx].baseQty}';
+    }
+  }
 
   /// Reports base units: -1 while the box is empty or invalid, 0 if the user typed 0.
   void _emit() {

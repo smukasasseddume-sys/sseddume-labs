@@ -743,19 +743,58 @@ class StockHistoryScreen extends StatefulWidget {
 
 class _StockHistoryScreenState extends State<StockHistoryScreen> {
   List<Map<String, Object?>> _rows = [];
+  Set<String> _replaced = {};
 
   @override
   void initState() {
     super.initState();
-    Repo.stockMoves(widget.product.id).then((r) {
-      if (mounted) setState(() => _rows = r);
-    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    final r = await Repo.stockMoves(widget.product.id);
+    final rep = await Repo.replacedEntryIds(widget.product.id);
+    if (mounted) {
+      setState(() {
+        _rows = r;
+        _replaced = rep;
+      });
+    }
+  }
+
+  Future<void> _cancel(Map<String, Object?> r) async {
+    final p = widget.product;
+    final q = fmtQty(r['qty'] as int, p.baseUnit);
+    final ok = await confirmDialog(context, context.tr('cancel_entry'), body: context.tr('entry_cancel_q', {'q': q}));
+    if (!ok || !mounted) return;
+    try {
+      await Repo.changeStockIn(moveId: r['id'] as String, by: context.me);
+      if (mounted) toast(context, context.tr('entry_cancelled'));
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
+  Future<void> _correct(Map<String, Object?> r) async {
+    final units = await Repo.unitsFor(widget.product);
+    if (!mounted) return;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StockCorrectSheet(product: widget.product, units: units, entry: r),
+    );
+    if (ok == true) {
+      if (mounted) toast(context, context.tr('entry_saved'));
+      await _load();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     final p = widget.product;
+    final canFix = context.me.has(Perm.stockIn);
     return Scaffold(
       appBar: AppBar(title: Text('${t('history')}: ${p.name}')),
       body: _rows.isEmpty
@@ -766,15 +805,128 @@ class _StockHistoryScreenState extends State<StockHistoryScreen> {
                 final r = _rows[i];
                 final q = r['qty'] as int;
                 final note = r['note'] as String?;
+                final kind = r['kind'] as String;
+                final replaced = kind == 'in' && _replaced.contains(r['id']);
+                final style = replaced ? const TextStyle(decoration: TextDecoration.lineThrough) : null;
                 return ListTile(
                   dense: true,
                   leading: Icon(q >= 0 ? Icons.south_west : Icons.north_east, color: q >= 0 ? kGreen : kDebt),
-                  title: Text('${t('mv_${r['kind']}')}: ${q >= 0 ? '+' : ''}${fmtQty(q, p.baseUnit)}'),
+                  title: Text('${t('mv_$kind')}: ${q >= 0 ? '+' : ''}${fmtQty(q, p.baseUnit)}', style: style),
                   subtitle: Text(
-                      '${fmtDateTime(r['created_at'] as int)} · ${r['who'] ?? ''}${note == null ? '' : ' · $note'}'),
+                      '${fmtDateTime(r['created_at'] as int)} · ${r['who'] ?? ''}${note == null ? '' : ' · $note'}'
+                      '${replaced ? ' · ${t('entry_replaced')}' : ''}'),
+                  trailing: (kind == 'in' && !replaced && canFix)
+                      ? PopupMenuButton<String>(
+                          onSelected: (v) => v == 'fix' ? _correct(r) : _cancel(r),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(value: 'fix', child: Text(t('correct_entry'))),
+                            PopupMenuItem(value: 'cancel', child: Text(t('cancel_entry'))),
+                          ],
+                        )
+                      : null,
                 );
               },
             ),
+    );
+  }
+}
+
+/// Fix a wrong stock entry (amount, cost, expiry, note) without deleting the product.
+class StockCorrectSheet extends StatefulWidget {
+  final Product product;
+  final List<ProductUnit> units;
+  final Map<String, Object?> entry;
+  const StockCorrectSheet({super.key, required this.product, required this.units, required this.entry});
+  @override
+  State<StockCorrectSheet> createState() => _StockCorrectSheetState();
+}
+
+class _StockCorrectSheetState extends State<StockCorrectSheet> {
+  late int _qty = widget.entry['qty'] as int;
+  late final _cost = TextEditingController(text: '${widget.entry['value']}');
+  late final _note = TextEditingController(text: (widget.entry['note'] as String?) ?? '');
+  late DateTime? _expiry = (widget.entry['expiry'] as int?) == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(widget.entry['expiry'] as int);
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _cost.dispose();
+    _note.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickExpiry() async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _expiry ?? now.add(const Duration(days: 90)),
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 10),
+    );
+    if (d != null) setState(() => _expiry = d);
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await Repo.changeStockIn(
+        moveId: widget.entry['id'] as String,
+        newQty: _qty,
+        newCost: int.tryParse(_cost.text) ?? 0,
+        note: _note.text.trim().isEmpty ? null : _note.text.trim(),
+        expiry: _expiry?.millisecondsSinceEpoch,
+        by: context.me,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      _saving = false;
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return SingleChildScrollView(
+      padding: sheetPadding(context),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${t('correct_entry')}: ${widget.product.name}', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 4),
+        Text(t('entry_correct_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+        const SizedBox(height: 12),
+        QtyInput(
+          units: widget.units,
+          initialUnit: widget.units.length - 1,
+          initialBase: widget.entry['qty'] as int,
+          onChanged: (q) => setState(() => _qty = q),
+        ),
+        if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
+        const SizedBox(height: 12),
+        moneyField(_cost, t('cost_total')),
+        const SizedBox(height: 12),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.event_busy),
+          title: Text(_expiry == null ? t('expiry') : '${t('expiry')}: ${fmtDate(_expiry!.millisecondsSinceEpoch)}'),
+          subtitle: Text(t('optional')),
+          trailing: _expiry == null
+              ? const Icon(Icons.chevron_right)
+              : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _expiry = null)),
+          onTap: _pickExpiry,
+        ),
+        TextField(controller: _note, decoration: deco(t('note'))),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _qty > 0 ? _save : null,
+            child: Padding(padding: const EdgeInsets.all(12), child: Text(t('save'))),
+          ),
+        ),
+      ]),
     );
   }
 }

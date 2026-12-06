@@ -1,4 +1,9 @@
-# Sseddume Labs: setup guide (build 1.1)
+# Sseddume Labs: setup guide (build 1.2)
+
+## What is new in 1.2
+- **Wrong stock entry? No need to delete the product.** Open the product, tap **History**, and on any "Stock added" line tap the three dots: **Correct this entry** (amount, cost, expiry, note) or **Cancel this entry**. The old line stays in the history (crossed out) and what you owe the supplier is adjusted. It cannot be done if part of that stock was already sold; use Count stock then.
+- **Wrong unit (g / ml / pc)?** You can now change it in Edit product while the product has no real stock history. If it has, cancel its stock entries first.
+- **Full-width layout on Windows** (the 1000 px limit of 1.1 is gone): a menu on the left and the screens fill the window.
 
 ## What is new in 1.1: Sseddume Labs for Windows PC
 Same app, same licences, same cloud. A shop can mix phones and PCs; each PC counts as one phone place on the licence.
@@ -9,7 +14,7 @@ Same app, same licences, same cloud. A shop can mix phones and PCs; each PC coun
 - **USB barcode scanner:** just scan on the Sell screen. It works like a keyboard; the app recognises scans by speed.
 - **Backups:** every day the PC keeps a copy of the shop data (the last 14 days) in the app's folder under `AppData\Roaming`. Errors are written to a small log file next to it.
 - **Printer settings** are saved per PC in `%APPDATA%\SseddumeLabs\printer.json` and are never synced.
-- The phone-style screen stays in the middle (up to 1000 px wide) on a big monitor.
+- On a wide window (a PC, or a tablet on its side) the menu moves to the left and the screens fill the window.
 - Nothing in the Windows files could be compiled here. The first Windows build is the real test: if it goes red, open the red step ("Show the real error") and send me a screenshot.
 
 ## What is new in 0.9
