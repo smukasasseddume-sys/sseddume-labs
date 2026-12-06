@@ -5,6 +5,7 @@ import '../core/util.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
 import 'common.dart';
+import 'profit_screen.dart';
 import 'receipt_view.dart';
 
 enum _Period { today, week, month }
@@ -245,6 +246,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
             if (me.has(Perm.profit)) ...[
               const Divider(height: 24),
               _row(t('gross_profit'), fmtMoney(_cur.profit)),
+              if (_cur.orderCount > 0) _row(t('profit_special_orders'), fmtMoney(_cur.orderProfit)),
               _row(t('expenses_total'), fmtMoney(_cur.expenses), color: _cur.expenses > 0 ? kDebt : null),
               const SizedBox(height: 6),
               Text(t('net_profit')),
@@ -253,6 +255,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       fontSize: 24,
                       fontWeight: FontWeight.w800,
                       color: (_cur.profit - _cur.expenses) >= 0 ? kGreen : kDebt)),
+              if (_cur.orderNoCost > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(t('cost_missing_n', {'n': '${_cur.orderNoCost}'}),
+                      style: const TextStyle(color: Colors.orange, fontSize: 12)),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => Navigator.push(
+                      context, MaterialPageRoute(builder: (_) => const ProfitByProductScreen())),
+                  icon: const Icon(Icons.insights),
+                  label: Text(t('profit_by_product')),
+                ),
+              ),
             ],
           ]),
           _card(t('by_payment'), [

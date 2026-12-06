@@ -1,4 +1,9 @@
-# Sseddume Labs: setup guide (build 1.2)
+# Sseddume Labs: setup guide (build 1.3)
+
+## What is new in 1.3
+- **Special orders now have a cost.** When you create an order, enter what the item costs you (optional). You can add or fix it any time with **Set cost** on the order, and the app asks for it when you mark the order delivered. Profit = agreed price - cost, counted on the day it is delivered. The database upgrades itself (no SQL needed).
+- **Profit by product** (Reports > Profit by product): every item sold from stock plus every special order item, with sales, cost, profit and margin. Choose today / 7 days / 30 days / this year / all time, search, and sort by most profit, best margin, most sold, or least profit (finds losses). Special orders are tagged. Orders with no cost are flagged because their profit looks too high.
+- The profit on special orders is now inside the profit and "profit after expenses" figures on Sell and Reports.
 
 ## What is new in 1.2
 - **Wrong stock entry? No need to delete the product.** Open the product, tap **History**, and on any "Stock added" line tap the three dots: **Correct this entry** (amount, cost, expiry, note) or **Cancel this entry**. The old line stays in the history (crossed out) and what you owe the supplier is adjusted. It cannot be done if part of that stock was already sold; use Count stock then.

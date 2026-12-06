@@ -9,7 +9,7 @@ import '../cloud/sync_tables.dart';
 /// phone in place without losing data.
 class AppDb {
   static Database? _db;
-  static const int _latest = 5;
+  static const int _latest = 6;
 
   static Future<Database> get() async {
     if (_db != null) return _db!;
@@ -119,6 +119,13 @@ class AppDb {
     // v5: cloud sync. Every change to a shared table is noted in sync_outbox (only once the shop is
     //     connected to the cloud), and a phone's own list of people can be marked as cloud accounts.
     5: _syncMigration(),
+    // v6: special orders get a cost (what the item cost you) and the day they were delivered, so profit
+    //     can be worked out for items that are never added to stock.
+    6: [
+      'ALTER TABLE special_orders ADD COLUMN cost INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE special_orders ADD COLUMN delivered_at INTEGER',
+      "UPDATE special_orders SET delivered_at = updated_at WHERE status='delivered'",
+    ],
   };
 
   static List<String> _syncMigration() {

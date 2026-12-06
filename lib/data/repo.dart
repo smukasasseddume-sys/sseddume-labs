@@ -5,6 +5,9 @@ import 'models.dart';
 
 class Summary {
   int sales = 0, count = 0, profit = 0, credit = 0, debtCollected = 0, expenses = 0;
+
+  /// Special orders delivered in the period: their profit is already inside [profit].
+  int orderProfit = 0, orderCount = 0, orderNoCost = 0;
   final Map<String, int> byMethod = {};
   final Map<String, int> debtByMethod = {};
   final Map<String, int> orderByMethod = {};
@@ -907,6 +910,16 @@ class Repo {
             [from, to]))
         .first;
     out.profit = pr['p'] as int;
+    final ord = (await db.rawQuery(
+            "SELECT COALESCE(SUM(price - cost),0) AS p, COUNT(*) AS c, "
+            "COALESCE(SUM(CASE WHEN cost=0 THEN 1 ELSE 0 END),0) AS z FROM special_orders "
+            "WHERE status='delivered' AND COALESCE(delivered_at, updated_at)>=? AND COALESCE(delivered_at, updated_at)<?",
+            [from, to]))
+        .first;
+    out.orderProfit = ord['p'] as int;
+    out.orderCount = ord['c'] as int;
+    out.orderNoCost = ord['z'] as int;
+    out.profit += out.orderProfit;
     final pm = await db.rawQuery(
         "SELECT m.method AS method, COALESCE(SUM(m.amount),0) AS amt FROM payments m JOIN sales s ON s.id=m.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<? GROUP BY m.method",
         [from, to]);
@@ -954,6 +967,30 @@ class Repo {
       GROUP BY p.id ORDER BY revenue DESC LIMIT ?''', [from, to, limit]);
   }
 
+  /// Profit for every product sold from stock, plus every special order item (grouped by its description).
+  /// Special orders count on the day they were delivered.
+  static Future<List<Map<String, Object?>>> profitByProduct(int from, int to) async {
+    final db = await AppDb.get();
+    final stock = await db.rawQuery('''
+      SELECT p.name AS name, p.base_unit AS base_unit, SUM(i.qty) AS qty,
+             SUM(i.line_total) AS revenue, SUM(i.cost) AS cost
+      FROM sale_items i
+      JOIN sales s ON s.id=i.sale_id
+      JOIN products p ON p.id=i.product_id
+      WHERE s.status='done' AND s.created_at>=? AND s.created_at<?
+      GROUP BY p.id''', [from, to]);
+    final orders = await db.rawQuery('''
+      SELECT MIN(description) AS name, COUNT(*) AS qty, SUM(price) AS revenue, SUM(cost) AS cost,
+             SUM(CASE WHEN cost=0 THEN 1 ELSE 0 END) AS nocost
+      FROM special_orders
+      WHERE status='delivered' AND COALESCE(delivered_at, updated_at)>=? AND COALESCE(delivered_at, updated_at)<?
+      GROUP BY LOWER(TRIM(description))''', [from, to]);
+    return [
+      for (final r in stock) {...r, 'special': 0, 'nocost': 0},
+      for (final r in orders) {...r, 'base_unit': 'pc', 'special': 1},
+    ];
+  }
+
   static Future<int> totalOwed() async {
     final db = await AppDb.get();
     return Sqflite.firstIntValue(
@@ -979,6 +1016,7 @@ class Repo {
     String depositMethod = 'cash',
     String? ref,
     int? dueAt,
+    int cost = 0,
     required AppUser by,
   }) async {
     if (price > 0 && deposit > price) throw const AppError('pay_too_much');
@@ -992,6 +1030,7 @@ class Repo {
         'phone': phone,
         'description': description,
         'price': price,
+        'cost': cost,
         'due_at': dueAt,
         'status': 'requested',
         'user_id': by.id,
@@ -1052,9 +1091,26 @@ class Repo {
 
   static Future<void> setOrderStatus(String orderId, String status, AppUser by) async {
     final db = await AppDb.get();
-    await db.update('special_orders', {'status': status, 'updated_at': nowMs()},
-        where: 'id=?', whereArgs: [orderId]);
+    final now = nowMs();
+    await db.update(
+        'special_orders',
+        {
+          'status': status,
+          'updated_at': now,
+          if (status == 'delivered') 'delivered_at': now,
+        },
+        where: 'id=?',
+        whereArgs: [orderId]);
     await audit(db, by, 'order_$status', orderId);
+    DataBus.i.bump();
+  }
+
+  /// What the item cost you (needed to know the profit on a special order).
+  static Future<void> setOrderCost(String orderId, int cost, AppUser by) async {
+    if (cost < 0) throw const AppError('bad_qty');
+    final db = await AppDb.get();
+    await db.update('special_orders', {'cost': cost, 'updated_at': nowMs()}, where: 'id=?', whereArgs: [orderId]);
+    await audit(db, by, 'order_cost', '$orderId: $cost');
     DataBus.i.bump();
   }
 

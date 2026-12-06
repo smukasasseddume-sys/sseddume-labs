@@ -118,6 +118,7 @@ class _OrderFormState extends State<OrderForm> {
   final _phone = TextEditingController();
   final _desc = TextEditingController();
   final _price = TextEditingController();
+  final _cost = TextEditingController();
   final _deposit = TextEditingController();
   final _ref = TextEditingController();
   String _method = 'cash';
@@ -126,7 +127,7 @@ class _OrderFormState extends State<OrderForm> {
 
   @override
   void dispose() {
-    for (final c in [_name, _phone, _desc, _price, _deposit, _ref]) {
+    for (final c in [_name, _phone, _desc, _price, _cost, _deposit, _ref]) {
       c.dispose();
     }
     super.dispose();
@@ -165,6 +166,7 @@ class _OrderFormState extends State<OrderForm> {
         phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
         description: _desc.text.trim(),
         price: int.tryParse(_price.text) ?? 0,
+        cost: int.tryParse(_cost.text) ?? 0,
         deposit: int.tryParse(_deposit.text) ?? 0,
         depositMethod: _method,
         ref: _ref.text.trim().isEmpty ? null : _ref.text.trim(),
@@ -212,6 +214,14 @@ class _OrderFormState extends State<OrderForm> {
         ),
         const SizedBox(height: 12),
         moneyField(_price, t('agreed_price')),
+        if (context.me.has(Perm.viewCost)) ...[
+          const SizedBox(height: 12),
+          moneyField(_cost, t('order_cost')),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+            child: Text(t('order_cost_hint'), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+          ),
+        ],
         const SizedBox(height: 12),
         moneyField(_deposit, t('deposit'), onChanged: (_) => setState(() {})),
         if (dep > 0) ...[
@@ -300,7 +310,47 @@ class _OrderDetailState extends State<OrderDetail> {
       );
       if (!ok || !mounted) return;
     }
+    if (next == 'delivered' && o.cost == 0 && context.me.has(Perm.viewCost)) {
+      final c = await _askCost();
+      if (!mounted) return;
+      if (c != null && c > 0) await Repo.setOrderCost(o.id, c, context.me);
+    }
     await Repo.setOrderStatus(o.id, next, context.me);
+  }
+
+  /// Asks what the item cost. Returns null when skipped.
+  Future<int?> _askCost({bool skippable = true}) async {
+    final c = TextEditingController(text: (_o?.cost ?? 0) > 0 ? '${_o!.cost}' : '');
+    final r = await showDialog<int?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('ask_cost_title')),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          moneyField(c, ctx.tr('order_cost'), autofocus: true),
+          const SizedBox(height: 6),
+          Text(ctx.tr('order_cost_hint'), style: TextStyle(fontSize: 12, color: Theme.of(ctx).hintColor)),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: Text(ctx.tr(skippable ? 'ask_cost_skip' : 'cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, int.tryParse(c.text) ?? 0), child: Text(ctx.tr('save'))),
+        ],
+      ),
+    );
+    c.dispose();
+    return r;
+  }
+
+  Future<void> _setCost() async {
+    final c = await _askCost(skippable: false);
+    if (c == null || !mounted) return;
+    try {
+      await Repo.setOrderCost(_o!.id, c, context.me);
+    } catch (e) {
+      if (mounted) toast(context, errMsg(context, e));
+    }
   }
 
   Future<void> _cancel() async {
@@ -392,8 +442,26 @@ class _OrderDetailState extends State<OrderDetail> {
             _line(t('order_paid'), fmtMoney(o.paid)),
             _line(t('order_balance'), fmtMoney(o.balance > 0 ? o.balance : 0),
                 color: o.balance > 0 ? kDebt : kGreen),
+            if (context.me.has(Perm.viewCost)) ...[
+              const Divider(height: 24),
+              _line(t('order_cost'), o.cost > 0 ? fmtMoney(o.cost) : '-'),
+              if (o.cost > 0)
+                _line(o.status == 'delivered' ? t('order_profit') : t('order_profit_expected'), fmtMoney(o.profit),
+                    color: o.profit >= 0 ? kGreen : kDebt),
+            ],
           ]),
         ),
+        if (context.me.has(Perm.viewCost) && o.status != 'cancelled') ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: _setCost,
+              icon: const Icon(Icons.sell),
+              label: Text(t('set_cost')),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         if (!o.isDone)
           Wrap(spacing: 8, runSpacing: 8, children: [

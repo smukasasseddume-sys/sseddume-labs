@@ -227,8 +227,8 @@ const List<String> kOrderFlow = ['requested', 'sourced', 'ready', 'delivered'];
 class SpecialOrder {
   final String id, customerName, description, status;
   final String? phone;
-  final int price, paid, createdAt;
-  final int? dueAt;
+  final int price, paid, createdAt, cost;
+  final int? dueAt, deliveredAt;
   const SpecialOrder({
     required this.id,
     required this.customerName,
@@ -237,8 +237,10 @@ class SpecialOrder {
     required this.price,
     required this.paid,
     required this.createdAt,
+    this.cost = 0,
     this.phone,
     this.dueAt,
+    this.deliveredAt,
   });
 
   factory SpecialOrder.fromRow(Map<String, Object?> r) => SpecialOrder(
@@ -251,8 +253,11 @@ class SpecialOrder {
         paid: (r['paid'] as num?)?.toInt() ?? 0,
         createdAt: r['created_at'] as int,
         dueAt: r['due_at'] as int?,
+        cost: (r['cost'] as num?)?.toInt() ?? 0,
+        deliveredAt: r['delivered_at'] as int?,
       );
 
+  int get profit => price - cost;
   int get balance => price - paid;
   bool get isOpen => status == 'requested' || status == 'sourced';
   bool get isDone => status == 'delivered' || status == 'cancelled';
