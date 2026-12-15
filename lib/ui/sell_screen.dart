@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import '../cloud/efris.dart';
 import '../core/receipt.dart';
 import '../core/receipt_printer.dart';
 import '../core/scan_keys.dart';
@@ -10,6 +11,8 @@ import '../data/repo.dart';
 import 'common.dart';
 import 'cloud_screens.dart';
 import 'customers_screen.dart';
+import 'discount_dialog.dart';
+import 'drawer_actions.dart';
 import 'printer_settings.dart';
 import 'products_screen.dart';
 import 'receipt_view.dart';
@@ -107,7 +110,7 @@ class _SellScreenState extends State<SellScreen> {
   }
 
   /// Pieces with no special units go straight into the cart (+1 per scan).
-  bool _isSimple(Product p, List<ProductUnit> units) => p.baseUnit == 'pc' && units.length == 1;
+  bool _isSimple(Product p, List<ProductUnit> units) => isCountUnit(p.baseUnit) && units.length == 1;
 
   void _bump(Product p) {
     final rounding = context.app.rounding;
@@ -115,7 +118,7 @@ class _SellScreenState extends State<SellScreen> {
       final i = _cart.indexWhere((l) => l.product.id == p.id);
       if (i >= 0) {
         _cart[i].qty += 1;
-        _cart[i].total = lineTotal(_cart[i].qty, p.price, p.priceQty, rounding);
+        _cart[i].setList(lineTotal(_cart[i].qty, p.price, p.priceQty, rounding)); // clears a discount
       } else {
         _cart.add(SaleLine(p, 1, lineTotal(1, p.price, p.priceQty, rounding), simple: true));
       }
@@ -131,7 +134,7 @@ class _SellScreenState extends State<SellScreen> {
         _cart.removeAt(i);
       } else {
         l.qty = n;
-        l.total = lineTotal(n, l.product.price, l.product.priceQty, rounding);
+        l.setList(lineTotal(n, l.product.price, l.product.priceQty, rounding)); // clears a discount
       }
     });
   }
@@ -240,7 +243,8 @@ class _SellScreenState extends State<SellScreen> {
     _focusSearch();
   }
 
-  String _receipt(List<SaleLine> lines, int total, List<PaymentInput> pays, int credit, String? customer) {
+  String _receipt(List<SaleLine> lines, int total, List<PaymentInput> pays, int credit, String? customer,
+      [FiscalInfo? fiscal]) {
     final paid = <String, int>{};
     for (final p in pays) {
       paid[p.method] = (paid[p.method] ?? 0) + p.amount;
@@ -249,14 +253,37 @@ class _SellScreenState extends State<SellScreen> {
       context.app,
       at: nowMs(),
       lines: [
-        for (final l in lines) ReceiptLine(l.product.name, fmtQty(l.qty, l.product.baseUnit), l.total),
+        for (final l in lines)
+          ReceiptLine(l.product.name, fmtQty(l.qty, l.product.baseUnit), l.total, l.product.taxCat, l.discount),
       ],
       total: total,
       paid: paid,
       credit: credit,
       customer: customer,
       cashier: context.me.displayName,
+      fiscal: fiscal,
+      tin: context.app.efrisTin,
     );
+  }
+
+  /// Reasons typed in the discount windows for the sale being built (written to the activity log).
+  final List<String> _discNotes = [];
+
+  void _addNote(String n) {
+    if (n.isNotEmpty && !_discNotes.contains(n)) _discNotes.add(n);
+  }
+
+  Future<void> _lineDiscount(int i) async {
+    final l = _cart[i];
+    final c = await showDiscountDialog(
+      context,
+      title: '${context.tr('discount')}: ${l.product.name}',
+      full: l.listTotal,
+      current: l.discount,
+    );
+    if (c == null || !mounted) return;
+    setState(() => l.setDiscount(c.discount));
+    _addNote(c.note);
   }
 
   Future<void> _checkout() async {
@@ -273,10 +300,17 @@ class _SellScreenState extends State<SellScreen> {
     final res = await showModalBottomSheet<CheckoutResult>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => CheckoutSheet(total: _total),
+      builder: (_) => CheckoutSheet(total: _total, canDiscount: context.me.has(Perm.discount)),
     );
     if (res == null || !mounted) return;
-    await _completeSale(List<SaleLine>.of(_cart), res, clearCart: true);
+    // Work on copies: a sale that fails (e.g. credit limit) must leave the cart as it was.
+    final lines = [for (final l in _cart) l.clone()];
+    if (res.discount > 0 && spreadDiscount(lines, res.discount) != res.discount) {
+      toast(context, context.tr('discount_too_big'));
+      return;
+    }
+    _addNote(res.discountNote);
+    await _completeSale(lines, res, clearCart: true);
   }
 
   /// "Sell now (cash)": one item, paid in cash, done in a single tap.
@@ -294,15 +328,47 @@ class _SellScreenState extends State<SellScreen> {
     }
   }
 
+  /// Sends the sale to URA while a small "please wait" shows. Never longer than ~20 seconds: a sale that
+  /// URA has not answered by then is printed as "fiscal receipt pending" and sent again automatically.
+  Future<FiscalInfo> _fiscalise(String saleId) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(children: [
+            const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
+            const SizedBox(width: 16),
+            Expanded(child: Text(ctx.tr('fiscal_sending'))),
+          ]),
+        ),
+      ),
+    );
+    FiscalInfo f;
+    try {
+      f = await Efris.submit(saleId).timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => const FiscalInfo(state: 'pending', error: 'URA is slow'),
+      );
+    } catch (_) {
+      f = const FiscalInfo(state: 'pending');
+    }
+    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    return f;
+  }
+
   Future<void> _completeSale(List<SaleLine> lines, CheckoutResult res, {required bool clearCart}) async {
     final total = lines.fold<int>(0, (s, l) => s + l.total);
     final paid = res.payments.fold<int>(0, (s, p) => s + p.amount);
+    var saleId = '';
     try {
-      await Repo.createSale(
+      saleId = await Repo.createSale(
         lines: lines,
         payments: res.payments,
         customerId: res.customerId,
         dueAt: res.dueAt,
+        discountNote: _discNotes.join('; '),
         user: context.me,
       );
     } catch (e) {
@@ -310,15 +376,34 @@ class _SellScreenState extends State<SellScreen> {
       return;
     }
     if (!mounted) return;
+    _discNotes.clear();
     if (clearCart) setState(_cart.clear);
-    final text = _receipt(lines, total, res.payments, total - paid, res.customerName);
+
+    // 1. The drawer opens first, so the cashier can give change at once (it does not wait for URA or the printer).
     if (Platform.isWindows) {
-      // Print in the background so the screen does not wait for the printer.
-      ReceiptPrinter.autoPrint(text).then((err) {
+      final hasCash = res.payments.any((p) => p.method == 'cash' && p.amount > 0);
+      ReceiptPrinter.drawerForSale(hasCash: hasCash).then((err) {
         if (err != null && mounted) toast(context, err);
       });
     }
-    await showReceiptDialog(context, text, titleKey: 'sale_done');
+
+    // 2. Fiscal receipt from URA (when the shop has EFRIS on).
+    FiscalInfo? fiscal;
+    if (context.app.efrisOn) {
+      fiscal = await _fiscalise(saleId);
+      if (!mounted) return;
+    }
+
+    // 3. The receipt.
+    final text = _receipt(lines, total, res.payments, total - paid, res.customerName, fiscal);
+    final qr = (fiscal != null && fiscal.done) ? fiscal.qr : null;
+    if (Platform.isWindows) {
+      // Print in the background so the screen does not wait for the printer.
+      ReceiptPrinter.autoPrint(text, qr: qr).then((err) {
+        if (err != null && mounted) toast(context, err);
+      });
+    }
+    await showReceiptDialog(context, text, titleKey: 'sale_done', qr: qr);
     _focusSearch();
   }
 
@@ -334,6 +419,32 @@ class _SellScreenState extends State<SellScreen> {
         ]),
       );
 
+  /// Under a cart line: the +/- buttons (simple items) or the quantity, and the discount when there is one.
+  Widget _cartSub(int i) {
+    final l = _cart[i];
+    final base = l.simple
+        ? Row(children: [
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.remove_circle_outline),
+              onPressed: () => _step(i, -1),
+            ),
+            Text('${l.qty}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.add_circle_outline),
+              onPressed: () => _step(i, 1),
+            ),
+          ])
+        : Text(fmtQty(l.qty, l.product.baseUnit));
+    if (l.discount <= 0) return base;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      base,
+      Text('${context.tr('discount')}: -${fmtNum(l.discount)} (${fmtNum(l.listTotal)} → ${fmtNum(l.total)})',
+          style: const TextStyle(color: kDebt, fontSize: 12, fontWeight: FontWeight.w600)),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -342,6 +453,12 @@ class _SellScreenState extends State<SellScreen> {
         title: Text(t('sell')),
         actions: [
           const SyncBadge(),
+          if (Platform.isWindows)
+            IconButton(
+              tooltip: t('open_drawer'),
+              icon: const Icon(Icons.point_of_sale),
+              onPressed: () => openDrawerNoSale(context),
+            ),
           if (Platform.isWindows)
             IconButton(
               tooltip: 'Receipt printer',
@@ -431,7 +548,7 @@ class _SellScreenState extends State<SellScreen> {
                     ListTile(
                       title: Text(p.name),
                       subtitle: Text(p.priceLabel),
-                      trailing: Text(fmtQty(p.stock, p.baseUnit)),
+                      trailing: Text(p.isService ? t('service') : fmtQty(p.stock, p.baseUnit)),
                       onTap: () => _addProduct(p),
                     ),
                 ])
@@ -446,25 +563,17 @@ class _SellScreenState extends State<SellScreen> {
                       for (var i = 0; i < _cart.length; i++)
                         ListTile(
                           title: Text(_cart[i].product.name),
-                          subtitle: _cart[i].simple
-                              ? Row(children: [
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.remove_circle_outline),
-                                    onPressed: () => _step(i, -1),
-                                  ),
-                                  Text('${_cart[i].qty}',
-                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.add_circle_outline),
-                                    onPressed: () => _step(i, 1),
-                                  ),
-                                ])
-                              : Text(fmtQty(_cart[i].qty, _cart[i].product.baseUnit)),
+                          subtitle: _cartSub(i),
                           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                             Text(fmtNum(_cart[i].total),
                                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                            if (context.me.has(Perm.discount) && _cart[i].listTotal > 1)
+                              IconButton(
+                                tooltip: t('discount'),
+                                icon: Icon(Icons.percent,
+                                    color: _cart[i].discount > 0 ? kDebt : null),
+                                onPressed: () => _lineDiscount(i),
+                              ),
                             IconButton(
                               icon: const Icon(Icons.close),
                               onPressed: () => setState(() => _cart.removeAt(i)),
@@ -537,7 +646,7 @@ class _SaleQtySheetState extends State<SaleQtySheet> {
   List<int> get _quick => _p.baseUnit == 'g'
       ? const [10, 50, 100, 250, 500]
       : (_p.baseUnit == 'ml' ? const [50, 100, 250, 500] : const <int>[]);
-  bool get _blocked => context.app.blockOversell && _finalQty > _p.stock;
+  bool get _blocked => context.app.blockOversell && !_p.isService && _finalQty > _p.stock;
   bool get _ok => _finalQty > 0 && _finalTotal > 0 && !_blocked;
 
   void _done({required bool quick}) {
@@ -574,7 +683,7 @@ class _SaleQtySheetState extends State<SaleQtySheet> {
             '${t('give')}: ${fmtQty(_finalQty, _p.baseUnit)}  →  ${fmtMoney(_finalTotal)}',
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: kGreen),
           ),
-        if (_finalQty > _p.stock)
+        if (!_p.isService && _finalQty > _p.stock)
           Text(
             _blocked ? t('insufficient_stock') : t('low_stock_warn', {'q': fmtQty(_p.stock, _p.baseUnit)}),
             style: const TextStyle(color: kDebt),
@@ -611,13 +720,27 @@ class CheckoutResult {
   final List<PaymentInput> payments;
   final String? customerId, customerName;
   final int? dueAt;
-  const CheckoutResult({required this.payments, this.customerId, this.customerName, this.dueAt});
+
+  /// Whole-sale discount in UGX (already taken off what was paid) and the reason typed for it.
+  final int discount;
+  final String discountNote;
+  const CheckoutResult({
+    required this.payments,
+    this.customerId,
+    this.customerName,
+    this.dueAt,
+    this.discount = 0,
+    this.discountNote = '',
+  });
 }
 
 /// Split a sale across Cash / MTN MoMo / Airtel Money / Bank; whatever is left goes on credit.
 class CheckoutSheet extends StatefulWidget {
   final int total;
-  const CheckoutSheet({super.key, required this.total});
+
+  /// The person may give a discount on the whole sale.
+  final bool canDiscount;
+  const CheckoutSheet({super.key, required this.total, this.canDiscount = false});
   @override
   State<CheckoutSheet> createState() => _CheckoutSheetState();
 }
@@ -629,6 +752,31 @@ class _CheckoutSheetState extends State<CheckoutSheet> {
   final _ref = TextEditingController();
   Customer? _cust;
   DateTime? _due;
+  int _discount = 0;
+  String _discNote = '';
+
+  /// What is left to pay after the whole-sale discount.
+  int get _total => widget.total - _discount;
+
+  Future<void> _askDiscount() async {
+    final c = await showDiscountDialog(
+      context,
+      title: context.tr('discount_sale'),
+      full: widget.total,
+      current: _discount,
+      note: _discNote,
+    );
+    if (c == null || !mounted) return;
+    setState(() {
+      _discount = c.discount;
+      _discNote = c.note;
+      // the amount to pay changed: start the payment again with everything in cash
+      for (final k in kPayMethods) {
+        _c[k]!.text = '';
+      }
+      _c['cash']!.text = _total.toString();
+    });
+  }
 
   @override
   void initState() {
@@ -647,7 +795,7 @@ class _CheckoutSheetState extends State<CheckoutSheet> {
 
   int _amt(String m) => int.tryParse(_c[m]!.text) ?? 0;
   int get _paid => kPayMethods.fold<int>(0, (s, m) => s + _amt(m));
-  int get _credit => widget.total - _paid;
+  int get _credit => _total - _paid;
   bool get _valid => _credit >= 0 && (_credit == 0 || _cust != null);
   bool get _needsRef => kPayMethods.any((m) => m != 'cash' && _amt(m) > 0);
 
@@ -656,7 +804,7 @@ class _CheckoutSheetState extends State<CheckoutSheet> {
       for (final k in kPayMethods) {
         _c[k]!.text = '';
       }
-      if (m != 'credit') _c[m]!.text = widget.total.toString();
+      if (m != 'credit') _c[m]!.text = _total.toString();
     });
   }
 
@@ -668,9 +816,20 @@ class _CheckoutSheetState extends State<CheckoutSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Text(t('total'), style: Theme.of(context).textTheme.titleMedium),
-          Text(fmtMoney(widget.total),
+          Text(fmtMoney(_total),
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: kGreen)),
         ]),
+        if (widget.canDiscount && widget.total > 1)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _askDiscount,
+              icon: const Icon(Icons.percent),
+              label: Text(_discount > 0
+                  ? '${t('discount')}: -${fmtNum(_discount)} (${fmtNum(widget.total)})'
+                  : t('add_discount')),
+            ),
+          ),
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 4, children: [
           for (final m in [...kPayMethods, 'credit'])
@@ -734,6 +893,8 @@ class _CheckoutSheetState extends State<CheckoutSheet> {
                         dueAt: _credit > 0 && _due != null
                             ? DateTime(_due!.year, _due!.month, _due!.day, 23, 59).millisecondsSinceEpoch
                             : null,
+                        discount: _discount,
+                        discountNote: _discNote,
                       ),
                     );
                   }

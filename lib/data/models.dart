@@ -23,6 +23,7 @@ enum Perm {
   deleteData,
   suppliers,
   closeCash,
+  discount,
 }
 
 const Set<Perm> _managerPerms = {
@@ -41,6 +42,7 @@ const Set<Perm> _managerPerms = {
   Perm.deleteData,
   Perm.suppliers,
   Perm.closeCash,
+  Perm.discount,
 };
 
 bool can(Role r, Perm p) {
@@ -70,6 +72,7 @@ const List<Perm> kEditablePerms = [
   Perm.viewCost,
   Perm.expenses,
   Perm.suppliers,
+  Perm.discount,
   Perm.reports,
   Perm.profit,
   Perm.deleteData,
@@ -130,6 +133,15 @@ class Product {
 
   /// When the product got a scannable code on the item (label printed/sent, or a factory barcode linked).
   final int? labeledAt;
+
+  /// URA EFRIS: tax category (01 standard 18%, 02 zero-rated, 03 exempt), URA commodity category and measure
+  /// unit (blank = the shop's default), and when URA accepted the product (null = not yet).
+  final String taxCat;
+  final String? efrisCat, efrisUnit;
+  final int? efrisReg;
+
+  /// 'good' (counted in stock) or 'service' (a job, an hour...: no stock, no cost, no reorder level).
+  final String kind;
   const Product({
     required this.id,
     required this.name,
@@ -142,6 +154,11 @@ class Product {
     required this.stockValue,
     this.category,
     this.labeledAt,
+    this.taxCat = '01',
+    this.efrisCat,
+    this.efrisUnit,
+    this.efrisReg,
+    this.kind = 'good',
   });
 
   factory Product.fromRow(Map<String, Object?> r) => Product(
@@ -156,10 +173,17 @@ class Product {
         stock: (r['stock'] as num?)?.toInt() ?? 0,
         stockValue: (r['stock_value'] as num?)?.toInt() ?? 0,
         labeledAt: r['labeled_at'] as int?,
+        taxCat: (r['tax_cat'] as String?) ?? '01',
+        efrisCat: r['efris_cat'] as String?,
+        efrisUnit: r['efris_unit'] as String?,
+        efrisReg: r['efris_reg'] as int?,
+        kind: (r['kind'] as String?) == 'service' ? 'service' : 'good',
       );
 
+  bool get isService => kind == 'service';
+
   String get priceLabel => '${fmtMoney(price)} / ${fmtQty(priceQty, baseUnit)}';
-  bool get low => reorderLevel > 0 && stock <= reorderLevel;
+  bool get low => !isService && reorderLevel > 0 && stock <= reorderLevel;
 }
 
 class Customer {
@@ -212,14 +236,64 @@ class Supplier {
 class SaleLine {
   final Product product;
   int qty;
+
+  /// What the customer pays for this line (after any discount).
   int total;
+
+  /// The price of the line before a discount, and the discount taken off it (listTotal - total).
+  int listTotal;
+  int get discount => listTotal - total;
+
+  /// Sets a new full price (quantity changed). Any discount is cleared: it was worked out for the old quantity.
+  void setList(int v) {
+    listTotal = v;
+    total = v;
+  }
+
+  /// Takes [d] off the full price, never more than leaves 1 UGX to pay.
+  void setDiscount(int d) {
+    final cap = listTotal > 1 ? listTotal - 1 : 0;
+    final x = d < 0 ? 0 : (d > cap ? cap : d);
+    total = listTotal - x;
+  }
 
   /// Piece items with no special units: the cart shows + / - buttons for these.
   final bool simple;
 
   /// Set by "Sell now (cash)" in the quantity sheet: complete this one line as a cash sale at once.
   bool quickCash = false;
-  SaleLine(this.product, this.qty, this.total, {this.simple = false});
+  SaleLine(this.product, this.qty, this.total, {this.simple = false}) : listTotal = total;
+
+  /// An independent copy (so a discount can be tried on it without changing the cart).
+  SaleLine clone() {
+    final c = SaleLine(product, qty, listTotal, simple: simple);
+    c.setDiscount(discount);
+    return c;
+  }
+}
+
+/// Spreads a whole-sale discount over the lines in proportion to what each costs, so every line keeps its own
+/// exact amount (reports, profit and URA all work per line). Every line keeps at least 1 UGX to pay.
+/// Returns the discount actually applied.
+int spreadDiscount(List<SaleLine> lines, int discount) {
+  final sum = lines.fold<int>(0, (a, l) => a + l.total);
+  final room = sum - lines.length; // each line must keep 1 UGX
+  if (discount <= 0 || room <= 0 || lines.isEmpty) return 0;
+  final d = discount > room ? room : discount;
+  final shares = [for (final l in lines) (d * l.total) ~/ sum];
+  var left = d - shares.fold<int>(0, (a, b) => a + b);
+  var big = 0;
+  for (var i = 1; i < lines.length; i++) {
+    if (lines[i].total > lines[big].total) big = i;
+  }
+  shares[big] += left;
+  var applied = 0;
+  for (var i = 0; i < lines.length; i++) {
+    final before = lines[i].discount;
+    lines[i].setDiscount(before + shares[i]);
+    applied += lines[i].discount - before;
+  }
+  return applied;
 }
 
 const List<String> kOrderFlow = ['requested', 'sourced', 'ready', 'delivered'];
@@ -271,3 +345,34 @@ class PaymentInput {
 }
 
 const List<String> kPayMethods = ['cash', 'mtn_momo', 'airtel_money', 'bank'];
+
+/// What URA returned for a sale (shown and printed on the receipt).
+/// [state]: done = fiscalised, pending = waiting to be sent (offline or not yet tried), failed = URA refused it.
+class FiscalInfo {
+  final String state;
+  final String? fdn, code, qr, error;
+  const FiscalInfo({required this.state, this.fdn, this.code, this.qr, this.error});
+
+  /// URA has this sale (it may have been voided afterwards: then a credit note is still to be raised).
+  bool get done => (state == 'done' || state == 'credit_todo') && (fdn ?? '').isNotEmpty;
+
+  /// A sale row (from sales/recentSales) as fiscal info; null when the sale never needed EFRIS.
+  static FiscalInfo? fromRow(Map<String, Object?> r) {
+    final st = r['efris_state'] as String?;
+    if (st == null || st.isEmpty) return null;
+    return FiscalInfo(
+      state: st,
+      fdn: r['efris_fdn'] as String?,
+      code: r['efris_code'] as String?,
+      qr: r['efris_qr'] as String?,
+      error: r['efris_err'] as String?,
+    );
+  }
+}
+
+/// Uganda VAT. Shop prices include VAT, so the tax inside a gross amount is gross * 18 / 118.
+const int kVatPercent = 18;
+
+/// VAT inside [gross] (whole UGX, tax included) for a product tax category; 2 decimals like URA.
+double vatInside(int gross, String taxCat) =>
+    taxCat == '01' ? (gross * 100 * kVatPercent / (100 + kVatPercent)).round() / 100 : 0;

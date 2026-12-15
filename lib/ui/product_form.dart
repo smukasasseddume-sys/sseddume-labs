@@ -27,6 +27,10 @@ class _ProductFormState extends State<ProductForm> {
   List<ProductUnit> _custom = [];
   int _perIdx = 0;
   bool _loading = true;
+  String _taxCat = '01';
+  String _kind = 'good'; // good | service
+  final _efrisCat = TextEditingController();
+  final _efrisUnit = TextEditingController();
   bool _unitFree = true; // the unit can change only while the product has no real stock history
 
   List<ProductUnit> get _all {
@@ -50,6 +54,8 @@ class _ProductFormState extends State<ProductForm> {
     _per.dispose();
     _reorder.dispose();
     _code.dispose();
+    _efrisCat.dispose();
+    _efrisUnit.dispose();
     super.dispose();
   }
 
@@ -74,6 +80,10 @@ class _ProductFormState extends State<ProductForm> {
       _price.text = '${p.price}';
       _base = p.baseUnit;
       _reorder.text = p.reorderLevel == 0 ? '' : '${p.reorderLevel}';
+      _taxCat = p.taxCat;
+      _kind = p.kind;
+      _efrisCat.text = p.efrisCat ?? '';
+      _efrisUnit.text = p.efrisUnit ?? '';
       _custom = await Repo.customUnits(p.id);
       _unitFree = await Repo.canChangeBaseUnit(p.id);
       final all = _all;
@@ -85,6 +95,36 @@ class _ProductFormState extends State<ProductForm> {
       _per.text = '${p.priceQty ~/ all[idx].baseQty}';
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  String _unitLabel(String u) {
+    final s = context.tr('u_$u');
+    return s == 'u_$u' ? u : s;
+  }
+
+  /// "Other...": any name for the smallest unit (a crate, a jerrycan, a roll...).
+  Future<void> _otherUnit() async {
+    final c = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('other_unit')),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          maxLength: 12,
+          decoration: deco(ctx.tr('unit_name'), hint: 'jerrycan, roll, pair'),
+          onSubmitted: (_) => Navigator.pop(ctx, true),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.tr('cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.tr('ok'))),
+        ],
+      ),
+    );
+    final n = cleanUnit(c.text);
+    c.dispose();
+    if (ok == true && n.isNotEmpty && mounted) setState(() => _seed(n));
   }
 
   Future<void> _addUnit() async {
@@ -160,9 +200,13 @@ class _ProductFormState extends State<ProductForm> {
         baseUnit: _base,
         price: price,
         priceQty: priceQty,
-        reorder: int.tryParse(_reorder.text) ?? 0,
+        reorder: _kind == 'service' ? 0 : (int.tryParse(_reorder.text) ?? 0),
         units: _custom,
         factoryCode: isNew && factory.isNotEmpty ? factory : null,
+        kind: _kind,
+        taxCat: _taxCat,
+        efrisCat: _efrisCat.text,
+        efrisUnit: _efrisUnit.text,
         by: context.me,
       );
       if (isNew && factory.isEmpty && mounted) {
@@ -202,17 +246,45 @@ class _ProductFormState extends State<ProductForm> {
           ),
         ],
         const SizedBox(height: 16),
+        SegmentedButton<String>(
+          showSelectedIcon: false,
+          segments: [
+            ButtonSegment(value: 'good', label: Text(t('kind_good')), icon: const Icon(Icons.inventory_2_outlined)),
+            ButtonSegment(value: 'service', label: Text(t('kind_service')), icon: const Icon(Icons.handyman_outlined)),
+          ],
+          selected: {_kind},
+          onSelectionChanged: (isNew || _unitFree)
+              ? (s) => setState(() {
+                    _kind = s.first;
+                    _seed(_kind == 'service' ? 'job' : 'pc');
+                  })
+              : null,
+        ),
+        if (_kind == 'service')
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(t('service_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          ),
+        const SizedBox(height: 16),
         Text(t('base_unit')),
         const SizedBox(height: 6),
-        SegmentedButton<String>(
-          segments: [
-            ButtonSegment(value: 'g', label: Text(t('u_g'))),
-            ButtonSegment(value: 'ml', label: Text(t('u_ml'))),
-            ButtonSegment(value: 'pc', label: Text(t('u_pc'))),
-          ],
-          selected: {_base},
-          onSelectionChanged: (isNew || _unitFree) ? (s) => setState(() => _seed(s.first)) : null,
-        ),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final u in [
+            ...(_kind == 'service' ? kServiceUnits : kBaseUnits),
+            // a unit typed with "Other..." (or an older product's own) stays visible and selected
+            if (!(_kind == 'service' ? kServiceUnits : kBaseUnits).contains(_base)) _base,
+          ])
+            ChoiceChip(
+              label: Text(_unitLabel(u)),
+              selected: _base == u,
+              onSelected: (isNew || _unitFree) ? (_) => setState(() => _seed(u)) : null,
+            ),
+          ActionChip(
+            avatar: const Icon(Icons.edit, size: 18),
+            label: Text(t('other_unit')),
+            onPressed: (isNew || _unitFree) ? _otherUnit : null,
+          ),
+        ]),
         if (!isNew && !_unitFree)
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -257,11 +329,36 @@ class _ProductFormState extends State<ProductForm> {
             ),
         ]),
         const SizedBox(height: 16),
+        if (_kind != 'service')
         TextField(
           controller: _reorder,
           keyboardType: TextInputType.number,
           decoration: deco(t('reorder_level', {'u': _base}), suffix: _base),
         ),
+        if (context.app.efrisOn) ...[
+          const SizedBox(height: 20),
+          Text(t('ura_section'), style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            for (final c in const ['01', '02', '03'])
+              ChoiceChip(
+                label: Text(t('tax_$c')),
+                selected: _taxCat == c,
+                onSelected: (_) => setState(() => _taxCat = c),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _efrisCat,
+            keyboardType: TextInputType.number,
+            decoration: deco(t('ura_category'), hint: t('ura_blank_default')),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _efrisUnit,
+            decoration: deco(t('ura_unit'), hint: t('ura_blank_default')),
+          ),
+        ],
         const SizedBox(height: 24),
         FilledButton(
           onPressed: _save,

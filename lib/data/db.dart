@@ -9,7 +9,7 @@ import '../cloud/sync_tables.dart';
 /// phone in place without losing data.
 class AppDb {
   static Database? _db;
-  static const int _latest = 6;
+  static const int _latest = 8;
 
   static Future<Database> get() async {
     if (_db != null) return _db!;
@@ -126,6 +126,34 @@ class AppDb {
       'ALTER TABLE special_orders ADD COLUMN delivered_at INTEGER',
       "UPDATE special_orders SET delivered_at = updated_at WHERE status='delivered'",
     ],
+    // v7: URA EFRIS fiscal receipts. Products get a tax category (01 standard 18%, 02 zero-rated, 03 exempt)
+    //     and URA's commodity category / measure unit. Sales remember their fiscal state and what URA returned.
+    //     The shared-settings triggers are rebuilt so the new shared setting (efris_on) reaches every phone.
+    7: [
+      "ALTER TABLE products ADD COLUMN tax_cat TEXT NOT NULL DEFAULT '01'",
+      'ALTER TABLE products ADD COLUMN efris_cat TEXT',
+      'ALTER TABLE products ADD COLUMN efris_unit TEXT',
+      'ALTER TABLE products ADD COLUMN efris_reg INTEGER',
+      'ALTER TABLE sales ADD COLUMN efris_state TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_dev TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_fdn TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_code TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_qr TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_id TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_err TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_at INTEGER',
+      'ALTER TABLE sales ADD COLUMN efris_tries INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE sales ADD COLUMN buyer_tin TEXT',
+      'ALTER TABLE sales ADD COLUMN buyer_name TEXT',
+      'CREATE INDEX ix_sales_efris ON sales(efris_state)',
+      ..._settingsTriggers(replace: true),
+    ],
+    // v8: services (no stock) and discounts. sale_items.list_total is the price BEFORE any discount
+    //     (line_total stays what was charged, so reports and profit are already net of discounts).
+    8: [
+      "ALTER TABLE products ADD COLUMN kind TEXT NOT NULL DEFAULT 'good'",
+      'ALTER TABLE sale_items ADD COLUMN list_total INTEGER',
+    ],
   };
 
   static List<String> _syncMigration() {
@@ -140,9 +168,21 @@ class AppDb {
       out.add("CREATE TRIGGER trg_${t}_u AFTER UPDATE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', NEW.$k, 'u', $ms); END");
       out.add("CREATE TRIGGER trg_${t}_d AFTER DELETE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', OLD.$k, 'd', $ms); END");
     });
-    final keys = kSyncedSettings.map((e) => "'$e'").join(',');
-    out.add("CREATE TRIGGER trg_settings_i AFTER INSERT ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END");
-    out.add("CREATE TRIGGER trg_settings_u AFTER UPDATE ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END");
+    out.addAll(_settingsTriggers());
     return out;
+  }
+
+  /// Triggers that copy changes of the shared settings into the sync outbox.
+  /// [replace] drops the old ones first (used when the list of shared settings grows).
+  static List<String> _settingsTriggers({bool replace = false}) {
+    const ms = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+    const cond = "EXISTS (SELECT 1 FROM settings WHERE k='cloud_shop') AND NOT EXISTS (SELECT 1 FROM settings WHERE k='sync_applying')";
+    final keys = kSyncedSettings.map((e) => "'$e'").join(',');
+    return [
+      if (replace) 'DROP TRIGGER IF EXISTS trg_settings_i',
+      if (replace) 'DROP TRIGGER IF EXISTS trg_settings_u',
+      "CREATE TRIGGER trg_settings_i AFTER INSERT ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END",
+      "CREATE TRIGGER trg_settings_u AFTER UPDATE ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END",
+    ];
   }
 }

@@ -159,9 +159,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
             Text(p.name, style: Theme.of(ctx).textTheme.titleLarge),
             Text(p.priceLabel),
             const SizedBox(height: 8),
-            Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}',
-                style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : kGreen)),
-            if (me.has(Perm.viewCost)) Text('${t('stock_value')}: ${fmtMoney(p.stockValue)}'),
+            if (p.isService)
+              Text(t('service'), style: const TextStyle(fontWeight: FontWeight.w700))
+            else ...[
+              Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}',
+                  style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : kGreen)),
+              if (me.has(Perm.viewCost)) Text('${t('stock_value')}: ${fmtMoney(p.stockValue)}'),
+            ],
             const SizedBox(height: 12),
             Center(child: Text(p.code, style: TextStyle(color: Theme.of(ctx).hintColor))),
             const SizedBox(height: 6),
@@ -174,7 +178,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
             ),
             const SizedBox(height: 12),
             Wrap(spacing: 8, runSpacing: 8, children: [
-              if (me.has(Perm.stockIn))
+              if (me.has(Perm.stockIn) && !p.isService)
                 FilledButton.icon(
                   icon: const Icon(Icons.add_box),
                   label: Text(t('stock_in')),
@@ -183,7 +187,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     showStockIn(context, p);
                   },
                 ),
-              if (me.has(Perm.adjustStock))
+              if (me.has(Perm.adjustStock) && !p.isService)
                 OutlinedButton.icon(
                   icon: const Icon(Icons.fact_check),
                   label: Text(t('count_stock')),
@@ -228,7 +232,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     _link(p);
                   },
                 ),
-              if (me.has(Perm.stockIn))
+              if (me.has(Perm.stockIn) && !p.isService)
                 OutlinedButton.icon(
                   icon: const Icon(Icons.history),
                   label: Text(t('history')),
@@ -351,7 +355,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                       ]),
                       trailing: Text(
-                        fmtQty(p.stock, p.baseUnit),
+                        p.isService ? t('service') : fmtQty(p.stock, p.baseUnit),
                         style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : null),
                       ),
                       onTap: () => _openSheet(p),
@@ -366,6 +370,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
 /// Bottom sheet to receive stock: quantity, cost, optional supplier / expiry, and QR labels for the new stock.
 Future<bool> showStockIn(BuildContext context, Product p) async {
+  if (p.isService) {
+    toast(context, context.tr('service_no_stock'));
+    return false;
+  }
   final units = await Repo.unitsFor(p);
   if (!context.mounted) return false;
   final ok = await showModalBottomSheet<bool>(
@@ -526,7 +534,7 @@ class _StockInSheetState extends State<StockInSheet> {
   int get _paidVal => int.tryParse(_paid.text) ?? 0;
 
   /// Pieces get one sticker each; weighed goods usually one per pack.
-  int get _defaultLabels => widget.product.baseUnit == 'pc' ? (_qty < 1 ? 1 : (_qty > 600 ? 600 : _qty)) : 1;
+  int get _defaultLabels => isCountUnit(widget.product.baseUnit) ? (_qty < 1 ? 1 : (_qty > 600 ? 600 : _qty)) : 1;
 
   @override
   void dispose() {

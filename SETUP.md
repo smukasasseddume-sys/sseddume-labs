@@ -1,4 +1,82 @@
-# Sseddume Labs: setup guide (build 1.3)
+# Sseddume Labs: setup guide (build 1.5)
+
+## What is new in 1.5
+
+### More units
+- The smallest unit of a product can now be **bottle, tin, sachet, packet, sack, bag, box, bunch**, or **any name you type** ("Other unit..."), as well as g / ml / pc.
+- Bigger units still work as before (crate = 24 bottles, dozen = 12 pieces...). Only g and ml show as kg / L; everything else is simply counted ("5 bottles").
+- A unit cannot be changed once a product has real stock history (same rule as before).
+
+### Services
+- When adding a product choose **Goods** or **Service** (a repair, delivery, an hour of work). A service has **no stock, no cost price, no reorder level and no oversell check**; it sells in one tap.
+- Services cannot be stocked-in or counted, and their sales leave no stock movement. Profit on a service is the full price.
+- With EFRIS on, services are registered with URA as services (goods type 102).
+
+### Discount window
+- On the Sell screen: the **%** button on a cart line (discount that line) and **Add discount** in the checkout window (discount the whole sale). Take off an **amount** or a **percent**, with an optional reason.
+- The price left is rounded like all shop prices and never goes below 1 UGX. A whole-sale discount is spread over the lines, so reports and profit stay exact per line.
+- Receipts show the subtotal, the discount and the total. Reports show **Discounts given**. Every discount is written to the activity log with who gave it and why.
+- **Who can give discounts:** owners and managers by default. For a cashier, the owner switches on **Give discounts** under More > Team > that worker.
+- Changing the quantity of a discounted line clears its discount (it was worked out for the old quantity).
+- With EFRIS on, a discount is sent to URA as URA's two-row format (the item at full price, then a negative discount row).
+
+### Also fixed
+- Counting stock could record a wrong adjustment if a sale was made while the shelf was being counted. It now works from the live stock at the moment of saving.
+
+### To update
+1. GitHub: upload everything over the old files, as before.
+2. Supabase > Edge Functions > **team-admin**: paste the new `server/02_team_admin.ts` and deploy (it must know the new "discount" permission, otherwise the owner's choice for a cashier is dropped).
+3. If you use EFRIS: paste the new `server/04_efris.ts` into the **efris** function and deploy (services, discounts).
+4. No SQL to run. Update **every** phone and PC to 1.5: an older build does not know the new fields and can overwrite them when it syncs.
+
+---
+
+## Earlier: build 1.4
+
+## What is new in 1.4
+
+### Cash drawer (Windows PC)
+- **Opens the moment a sale is saved**, before URA and the printer are waited for, so change can be given at once.
+- **It no longer depends on auto-print.** Before, it only opened as part of printing a receipt. Now: Receipt printer > Cash drawer > **Never / Cash sales / Every sale**. "Cash sales" (recommended) does not open the drawer for MoMo, Airtel, bank or credit-only sales. A PC that had the old switch on is moved to "Cash sales".
+- **Reprinting a receipt or printing the test receipt no longer opens the drawer.**
+- **Pin 2 / Pin 5 and pulse length** are settings, for drawers that ignore the default.
+- **No sale button** (the cash-register icon on Sell, and on Close cash drawer): opens the drawer with a reason, and every use is written to the activity log.
+- The drawer pulse is a thermal-printer command, so the printer must be in thermal (direct) mode; the settings screen warns if it is not. Phones cannot open a drawer.
+
+### URA EFRIS (fiscal receipts)
+Every sale is sent to Uganda Revenue Authority; the receipt then shows the **FDN, verification code, VAT included and a QR code**. URA's private key never reaches a phone: it lives encrypted on your Supabase server, and phones only send "this sale" and get "this FDN" back.
+
+**One-time server setup (about 10 minutes)**
+1. Supabase > SQL Editor: run `server/04_efris.sql`.
+2. Supabase > Edge Functions > new function named exactly **efris**, paste `server/04_efris.ts`, deploy with **Verify JWT OFF** (like team-admin).
+3. Edge Functions > Secrets: add **EFRIS_MASTER_KEY** = a long random text (40+ characters). Keep a copy somewhere safe. Lose it and every shop must upload its certificate again.
+
+**Per shop**
+1. The shop must be registered for EFRIS with URA, with a device number, and have downloaded its certificate (.pfx / .p12) and password from the EFRIS portal. Start with URA's TEST (sandbox) account.
+2. Update every phone and PC to 1.4 (all of them: an old build does not know the new fields).
+3. Owner: More > **URA EFRIS**. Choose Test, fill in TIN, device number and names, set the default **URA commodity category** and **measure-unit code** (look them up in the portal's dictionary), choose the certificate file, enter its password, **Save**, then **Test connection**.
+4. Switch **Send every sale to URA** on. Products get a tax category on the product screen (VAT 18% by default, or zero-rated / exempt) and can have their own commodity category and unit.
+5. Make a test sale. When it works against the test server, switch to Live.
+
+**How it behaves**
+- A sale is sent right after payment (a "please wait" shows for at most 20 seconds). If URA or the internet is down, the receipt prints "Fiscal receipt pending" and the sale is **sent again automatically** every 45 seconds. Reprint it from Receipts once it shows "URA ✓".
+- Products are registered with URA with their first sale, or all at once with **Register products with URA**.
+- If URA **refuses** a sale (for example a missing category), it shows under **Sales not finished** with URA's reason. Fix the product or settings, then tap the refresh icon.
+- Only the phone that made the sale sends it, so two phones never send the same sale twice.
+
+**Not done yet (be aware before going live)**
+- **Voiding a sale URA already has does not cancel it at URA.** The app warns, puts the stock back and marks the sale "credit note needed". The credit note must be raised on the EFRIS portal for now.
+- **Stock is not sent to URA** (URA's stock-in / stock-adjust interfaces). If URA refuses sales because it thinks stock is zero, tell me and this is the next piece.
+- **Special orders are not sent to URA.** Only normal sales from the Sell screen are. A special order that is delivered is also a taxable sale, so it still needs to be fiscalised on the EFRIS portal for now.
+- Sales are retail (buyer is a consumer). Business buyers with a TIN need a buyer field on the checkout screen.
+- The sale's id (36 characters) is used as URA's reference number; if URA's test server rejects it as too long, tell me.
+- This was written from URA's published interface and tested against a stand-in that does the real encryption and signature checks, **not against URA itself**. If URA's test server rejects something (invoice kind, industry code, unit codes), the **Advanced** section holds those values, and `server/04_efris.ts` has all URA constants at the top.
+- Discounts and services are sent to URA in the format of URA's published interface (discount flags 1 / 0, goods type 102). Check one discounted sale and one service in the sandbox.
+- Nothing in the app could be compiled here: the first build is the real test. Send a screenshot of the "Show the real error" step if it goes red.
+
+---
+
+## Earlier: build 1.3
 
 ## What is new in 1.3
 - **Special orders now have a cost.** When you create an order, enter what the item costs you (optional). You can add or fix it any time with **Set cost** on the order, and the app asks for it when you mark the order delivered. Profit = agreed price - cost, counted on the day it is delivered. The database upgrades itself (no SQL needed).
