@@ -123,6 +123,31 @@ jobs:
           systemProp.org.gradle.internal.repository.initial.backoff=2000
           EOF
 
+      - name: Build old plugins against a newer Android version
+        run: |
+          # Flutter's own libraries now need plugins to be compiled against Android 36 or newer, but some plugins
+          # (file_picker, for one) still say 34, and the build stops with "checkReleaseAarMetadata". This small Gradle
+          # script raises every plugin that is too low to 36 (never the app itself, and never lowers anything).
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/newer-compile-sdk.gradle <<'EOF'
+          allprojects { p ->
+            p.afterEvaluate {
+              def android = p.extensions.findByName('android')
+              if (android == null || p.path == ':app') return
+              try {
+                def cur = android.hasProperty('compileSdk') ? android.compileSdk : null
+                if (cur == null || cur < 36) {
+                  android.compileSdk = 36
+                  println('compileSdk of ' + p.path + ' raised from ' + cur + ' to 36')
+                }
+              } catch (Throwable e) {
+                println('Could not raise compileSdk of ' + p.path + ': ' + e.message)
+              }
+            }
+          }
+          EOF
+          cat ~/.gradle/init.d/newer-compile-sdk.gradle
+
       - name: Remember Gradle downloads between builds
         uses: actions/cache@v4
         with:
