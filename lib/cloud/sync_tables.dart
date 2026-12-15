@@ -23,4 +23,4 @@ const Map<String, String> kSyncTables = {
 };
 
 /// Shop-wide settings that are shared (language, theme and the like stay on each phone).
-const List<String> kSyncedSettings = ['shop_name', 'rounding', 'block_oversell', 'opening_float', 'efris_on'];
+const List<String> kSyncedSettings = ['shop_name', 'rounding', 'block_oversell', 'opening_float', 'efris_on', 'price_mode'];

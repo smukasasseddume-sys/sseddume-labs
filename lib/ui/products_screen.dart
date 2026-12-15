@@ -152,7 +152,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           padding: const EdgeInsets.all(16),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(p.name, style: Theme.of(ctx).textTheme.titleLarge),
-            Text(p.priceLabel),
+            Text(p.priceLine(context.app.sellsBoth, t('ws_short'))),
             const SizedBox(height: 8),
             if (p.isService)
               Text(t('service'), style: const TextStyle(fontWeight: FontWeight.w700))
@@ -351,8 +351,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       isThreeLine: exp != null,
                       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text(p.hasVariants
-                            ? '${p.priceLabel} · ${t('var_count', {'n': '${p.variantCount}'})}'
-                            : p.priceLabel),
+                            ? '${p.priceLine(context.app.sellsBoth, t('ws_short'))} · ${t('var_count', {'n': '${p.variantCount}'})}'
+                            : p.priceLine(context.app.sellsBoth, t('ws_short'))),
                         if (exp != null)
                           Text(
                             expired ? t('expired_tag') : t('expires_on', {'d': fmtDate(exp)}),

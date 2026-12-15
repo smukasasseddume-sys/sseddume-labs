@@ -109,6 +109,7 @@ Future<void> showSaleReceipt(BuildContext context, Map<String, Object?> s) async
     voided: voided,
     fiscal: fiscal,
     tin: app.efrisTin,
+    wholesale: s['sale_type'] == 'wholesale' && app.sellsBoth,
   );
   await showReceiptDialog(
     context,

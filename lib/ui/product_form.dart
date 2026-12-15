@@ -20,6 +20,8 @@ class _ProductFormState extends State<ProductForm> {
   final _name = TextEditingController();
   final _cat = TextEditingController();
   final _price = TextEditingController();
+  final _wprice = TextEditingController(); // wholesale price (shops that sell both)
+  final _vWPrice = TextEditingController();
   final _per = TextEditingController(text: '1');
   final _reorder = TextEditingController();
   late final TextEditingController _code;
@@ -56,6 +58,8 @@ class _ProductFormState extends State<ProductForm> {
     _name.dispose();
     _cat.dispose();
     _price.dispose();
+    _wprice.dispose();
+    _vWPrice.dispose();
     _per.dispose();
     _reorder.dispose();
     _code.dispose();
@@ -87,6 +91,7 @@ class _ProductFormState extends State<ProductForm> {
       _name.text = p.name;
       _cat.text = p.category ?? '';
       _price.text = '${p.price}';
+      _wprice.text = p.wholesalePrice > 0 ? '${p.wholesalePrice}' : '';
       _base = p.baseUnit;
       _reorder.text = p.reorderLevel == 0 ? '' : '${p.reorderLevel}';
       _taxCat = p.taxCat;
@@ -208,6 +213,7 @@ class _ProductFormState extends State<ProductForm> {
         category: _cat.text.trim().isEmpty ? null : _cat.text.trim(),
         baseUnit: _base,
         price: price,
+        wholesalePrice: int.tryParse(_wprice.text) ?? 0,
         priceQty: priceQty,
         reorder: _kind == 'service' ? 0 : (int.tryParse(_reorder.text) ?? 0),
         units: _custom,
@@ -229,6 +235,7 @@ class _ProductFormState extends State<ProductForm> {
           styles: styles,
           colors: colors,
           price: int.tryParse(_vPrice.text),
+          wholesalePrice: int.tryParse(_vWPrice.text),
           by: context.me,
         );
       }
@@ -329,7 +336,14 @@ class _ProductFormState extends State<ProductForm> {
         ]),
         const SizedBox(height: 16),
         Row(children: [
-          Expanded(flex: 3, child: moneyField(_price, t('selling_price'), suffix: '')),
+          Expanded(
+              flex: 3,
+              child: moneyField(
+                  _price,
+                  t(context.app.priceMode == 'wholesale'
+                      ? 'price_wholesale'
+                      : (context.app.sellsBoth ? 'price_retail' : 'selling_price')),
+                  suffix: '')),
           const SizedBox(width: 10),
           Text(t('per')),
           const SizedBox(width: 10),
@@ -351,6 +365,14 @@ class _ProductFormState extends State<ProductForm> {
               onSelected: (_) => setState(() => _perIdx = i),
             ),
         ]),
+        if (context.app.sellsBoth) ...[
+          const SizedBox(height: 12),
+          moneyField(_wprice, t('price_wholesale')),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(t('price_wholesale_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          ),
+        ],
         const SizedBox(height: 16),
         if (_kind != 'service')
         TextField(
@@ -395,6 +417,10 @@ class _ProductFormState extends State<ProductForm> {
           ),
           const SizedBox(height: 10),
           moneyField(_vPrice, t('var_price')),
+          if (context.app.sellsBoth) ...[
+            const SizedBox(height: 10),
+            moneyField(_vWPrice, t('price_wholesale')),
+          ],
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(t('var_price_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),

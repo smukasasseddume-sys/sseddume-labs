@@ -270,6 +270,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
           ]),
           const SizedBox(height: 16),
+          Text(t('pm_title')),
+          Text(t('pm_hint'), style: TextStyle(color: Theme.of(context).hintColor)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            for (final m in const ['retail', 'wholesale', 'both'])
+              ChoiceChip(
+                label: Text(t('pm_$m')),
+                selected: app.priceMode == m,
+                onSelected: (_) async {
+                  await app.setPriceMode(m);
+                  if (context.mounted) await Repo.auditSetting(context.me, 'price_mode', m);
+                  if (mounted) setState(() {});
+                },
+              ),
+          ]),
+          const SizedBox(height: 16),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(t('block_oversell')),

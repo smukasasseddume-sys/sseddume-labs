@@ -84,6 +84,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
     b.writeln('${fmtDateTime(nowMs())}');
     b.writeln('${app.tr('sales_total')}: ${fmtMoney(_cur.sales)} (${_cur.count})');
     if (_cur.discounts > 0) b.writeln('${app.tr('discounts_given')}: ${fmtMoney(_cur.discounts)}');
+    if (app.sellsBoth) {
+      b.writeln('${app.tr('retail_sales')}: ${fmtMoney(_cur.sales - _cur.wholesaleSales)}');
+      b.writeln('${app.tr('ws_sales')}: ${fmtMoney(_cur.wholesaleSales)}');
+    }
     if (app.user!.has(Perm.profit)) {
       b.writeln('${app.tr('gross_profit')}: ${fmtMoney(_cur.profit)}');
       b.writeln('${app.tr('expenses_total')}: ${fmtMoney(_cur.expenses)}');
@@ -115,6 +119,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
         [tr('sales_total'), fmtMoney(_cur.sales)],
         [tr('sales_count'), '${_cur.count}'],
         if (_cur.discounts > 0) [tr('discounts_given'), fmtMoney(_cur.discounts)],
+        if (app.sellsBoth) [tr('retail_sales'), fmtMoney(_cur.sales - _cur.wholesaleSales)],
+        if (app.sellsBoth) [tr('ws_sales'), fmtMoney(_cur.wholesaleSales)],
         if (canProfit) [tr('gross_profit'), fmtMoney(_cur.profit)],
         if (canProfit) [tr('expenses_total'), fmtMoney(_cur.expenses)],
         if (canProfit) [tr('net_profit'), fmtMoney(_cur.profit - _cur.expenses)],
@@ -244,6 +250,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
             Text('${_cur.count} ${t('sales_count')}'),
             if (_cur.discounts > 0)
               Text('${t('discounts_given')}: ${fmtMoney(_cur.discounts)}', style: const TextStyle(color: kDebt)),
+            if (context.app.sellsBoth)
+              Text(
+                  '${t('retail_sales')}: ${fmtMoney(_cur.sales - _cur.wholesaleSales)} · ${t('ws_sales')}: ${fmtMoney(_cur.wholesaleSales)}'),
             const SizedBox(height: 4),
             if (growth != null)
               Row(children: [

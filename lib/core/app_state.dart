@@ -20,6 +20,10 @@ class AppState extends ChangeNotifier {
   String themeMode = 'system'; // system | light | dark | black | contrast
   int openingFloat = 0;
   bool blockOversell = false;
+
+  /// How the business sells: 'retail', 'wholesale' or 'both' (two prices per product and a switch when selling).
+  String priceMode = 'retail';
+  bool get sellsBoth => priceMode == 'both';
   bool efrisOn = false; // fiscal receipts with URA EFRIS (shared by every phone of the shop)
   String efrisTin = '';
   String themeColor = 'green';
@@ -35,6 +39,7 @@ class AppState extends ChangeNotifier {
     themeColor = await Repo.getSetting('theme_color') ?? 'green';
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? 0;
     blockOversell = (await Repo.getSetting('block_oversell')) == '1';
+    priceMode = _cleanMode(await Repo.getSetting('price_mode'));
     efrisOn = (await Repo.getSetting('efris_on')) == '1';
     efrisTin = await Repo.getSetting('efris_tin') ?? '';
     rounding = int.tryParse(await Repo.getSetting('rounding') ?? '') ?? 50;
@@ -72,6 +77,7 @@ class AppState extends ChangeNotifier {
     rounding = int.tryParse(await Repo.getSetting('rounding') ?? '') ?? rounding;
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? openingFloat;
     blockOversell = (await Repo.getSetting('block_oversell')) == '1';
+    priceMode = _cleanMode(await Repo.getSetting('price_mode'));
     efrisOn = (await Repo.getSetting('efris_on')) == '1';
     final u = user;
     if (u != null) {
@@ -280,6 +286,14 @@ class AppState extends ChangeNotifier {
   Future<void> setOpeningFloat(int v) async {
     openingFloat = v;
     await Repo.setSetting('opening_float', '$v');
+    notifyListeners();
+  }
+
+  static String _cleanMode(String? m) => (m == 'wholesale' || m == 'both') ? m! : 'retail';
+
+  Future<void> setPriceMode(String m) async {
+    priceMode = _cleanMode(m);
+    await Repo.setSetting('price_mode', priceMode);
     notifyListeners();
   }
 

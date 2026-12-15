@@ -131,6 +131,9 @@ class Product {
   final String? category;
   final int price, priceQty, reorderLevel, stock, stockValue;
 
+  /// The retail price (what [price] is before [atTier] swaps it) and the wholesale price (0 = none set).
+  final int retailPrice, wholesalePrice;
+
   /// When the product got a scannable code on the item (label printed/sent, or a factory barcode linked).
   final int? labeledAt;
 
@@ -148,7 +151,7 @@ class Product {
 
   /// Only on the copy made by [withVariant]: which variant this copy stands for.
   final String? variantId;
-  const Product({
+  Product({
     required this.id,
     required this.name,
     required this.baseUnit,
@@ -167,7 +170,9 @@ class Product {
     this.kind = 'good',
     this.variantCount = 0,
     this.variantId,
-  });
+    int? retailPrice,
+    this.wholesalePrice = 0,
+  }) : retailPrice = retailPrice ?? price;
 
   factory Product.fromRow(Map<String, Object?> r) => Product(
         id: r['id'] as String,
@@ -176,6 +181,7 @@ class Product {
         baseUnit: r['base_unit'] as String,
         code: r['code'] as String,
         price: r['price'] as int,
+        wholesalePrice: (r['wholesale_price'] as int?) ?? 0,
         priceQty: r['price_qty'] as int,
         reorderLevel: r['reorder_level'] as int,
         stock: (r['stock'] as num?)?.toInt() ?? 0,
@@ -194,18 +200,26 @@ class Product {
   /// Has sizes / styles / colours: it must be sold, counted and labelled one variant at a time.
   bool get hasVariants => variantCount > 0;
 
-  /// This product as one of its variants: the variant's own price, stock and code, with the variant's text added
-  /// to the name. Selling, counting and printing labels all work on a Product, so they work on a variant too.
-  Product withVariant(ProductVariant v) => Product(
+  Product _copy({
+    String? name,
+    String? code,
+    int? price,
+    int? retailPrice,
+    int? wholesalePrice,
+    int? stock,
+    int? stockValue,
+    String? variantId,
+  }) =>
+      Product(
         id: id,
-        name: '$name (${v.label})',
+        name: name ?? this.name,
         baseUnit: baseUnit,
-        code: v.code,
-        price: v.price ?? price,
+        code: code ?? this.code,
+        price: price ?? this.price,
         priceQty: priceQty,
         reorderLevel: reorderLevel,
-        stock: v.stock,
-        stockValue: v.stockValue,
+        stock: stock ?? this.stock,
+        stockValue: stockValue ?? this.stockValue,
         category: category,
         labeledAt: labeledAt,
         taxCat: taxCat,
@@ -214,8 +228,35 @@ class Product {
         efrisReg: efrisReg,
         kind: kind,
         variantCount: variantCount,
+        variantId: variantId ?? this.variantId,
+        retailPrice: retailPrice ?? this.retailPrice,
+        wholesalePrice: wholesalePrice ?? this.wholesalePrice,
+      );
+
+  /// This product as one of its variants: the variant's own prices, stock and code, with the variant's text added
+  /// to the name. Selling, counting and printing labels all work on a Product, so they work on a variant too.
+  Product withVariant(ProductVariant v) => _copy(
+        name: '$name (${v.label})',
+        code: v.code,
+        price: v.price ?? retailPrice,
+        retailPrice: v.price ?? retailPrice,
+        wholesalePrice: v.wholesalePrice ?? wholesalePrice,
+        stock: v.stock,
+        stockValue: v.stockValue,
         variantId: v.id,
       );
+
+  /// This product priced for a retail or a wholesale sale ([price] becomes the price to charge).
+  /// A product with no wholesale price sells at its retail price.
+  Product atTier(bool wholesale) {
+    final use = (wholesale && wholesalePrice > 0) ? wholesalePrice : retailPrice;
+    return use == price ? this : _copy(price: use);
+  }
+
+  /// "5,000 / pc", and the wholesale price after it when the shop sells both and this product has one.
+  String priceLine(bool shopSellsBoth, String wholesaleWord) => (shopSellsBoth && wholesalePrice > 0)
+      ? '$priceLabel · $wholesaleWord ${fmtMoney(wholesalePrice)}'
+      : priceLabel;
 
   String get priceLabel => '${fmtMoney(price)} / ${fmtQty(priceQty, baseUnit)}';
   bool get low => !isService && reorderLevel > 0 && stock <= reorderLevel;
@@ -235,8 +276,8 @@ class ProductVariant {
   final String id, productId, label, code;
   final String? size, style, color;
 
-  /// null = it sells at the product's price.
-  final int? price;
+  /// null = it sells at the product's price (and wholesale at the product's wholesale price).
+  final int? price, wholesalePrice;
   final int stock, stockValue;
   const ProductVariant({
     required this.id,
@@ -247,6 +288,7 @@ class ProductVariant {
     this.style,
     this.color,
     this.price,
+    this.wholesalePrice,
     this.stock = 0,
     this.stockValue = 0,
   });
@@ -260,6 +302,7 @@ class ProductVariant {
         style: r['style'] as String?,
         color: r['color'] as String?,
         price: r['price'] as int?,
+        wholesalePrice: r['wholesale_price'] as int?,
         stock: (r['stock'] as num?)?.toInt() ?? 0,
         stockValue: (r['stock_value'] as num?)?.toInt() ?? 0,
       );
@@ -323,7 +366,8 @@ class Supplier {
 }
 
 class SaleLine {
-  final Product product;
+  /// Not final: the line is re-priced when the cashier switches between a retail and a wholesale sale.
+  Product product;
   int qty;
 
   /// What the customer pays for this line (after any discount).

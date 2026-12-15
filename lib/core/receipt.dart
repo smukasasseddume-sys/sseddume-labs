@@ -56,10 +56,12 @@ String buildReceipt(
   bool voided = false,
   FiscalInfo? fiscal,
   String? tin,
+  bool wholesale = false,
 }) {
   final b = StringBuffer();
   b.writeln(app.shopName);
   b.writeln('${app.tr('receipt')} · ${fmtDateTime(at)}');
+  if (wholesale) b.writeln(app.tr('ws_sale'));
   if (voided) b.writeln(app.tr('voided'));
   b.writeln('');
   // Lines are shown at their full price; a discount (if any) is taken off below, so the customer can see it.

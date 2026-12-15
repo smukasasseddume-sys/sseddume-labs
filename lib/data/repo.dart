@@ -10,6 +10,9 @@ class Summary {
   /// Total of discounts given on the period's sales (already taken off [sales]).
   int discounts = 0;
 
+  /// How much of [sales] was sold as wholesale (the rest is retail).
+  int wholesaleSales = 0;
+
   /// Special orders delivered in the period: their profit is already inside [profit].
   int orderProfit = 0, orderCount = 0, orderNoCost = 0;
   final Map<String, int> byMethod = {};
@@ -305,6 +308,7 @@ class Repo {
     String? category,
     required String baseUnit,
     required int price,
+    int wholesalePrice = 0,
     required int priceQty,
     required int reorder,
     required List<ProductUnit> units,
@@ -332,6 +336,7 @@ class Repo {
           'base_unit': baseUnit,
           'code': code,
           'price': price,
+          'wholesale_price': wholesalePrice,
           'price_qty': priceQty,
           'reorder_level': kind == 'service' ? 0 : reorder,
           'active': 1,
@@ -369,6 +374,7 @@ class Repo {
               'category': category,
               if (changeUnit) 'base_unit': baseUnit,
               'price': price,
+              'wholesale_price': wholesalePrice,
               'price_qty': priceQty,
               'reorder_level': kind == 'service' ? 0 : reorder,
               'kind': kind,
@@ -455,6 +461,7 @@ class Repo {
     List<String> styles = const [],
     List<String> colors = const [],
     int? price,
+    int? wholesalePrice,
     required AppUser by,
   }) async {
     final sz = _cleanList(sizes), st = _cleanList(styles), co = _cleanList(colors);
@@ -486,6 +493,7 @@ class Repo {
               'label': variantLabel(size, style, color),
               'code': code,
               'price': price,
+              'wholesale_price': wholesalePrice,
               'active': 1,
               'created_at': now,
               'updated_at': now,
@@ -508,6 +516,7 @@ class Repo {
     String? style,
     String? color,
     int? price,
+    int? wholesalePrice,
     required AppUser by,
   }) async {
     final db = await AppDb.get();
@@ -531,6 +540,7 @@ class Repo {
             'color': (color ?? '').trim().isEmpty ? null : color!.trim(),
             'label': label,
             'price': price,
+            'wholesale_price': wholesalePrice,
             'updated_at': nowMs(),
           },
           where: 'id=?',
@@ -1000,6 +1010,7 @@ class Repo {
     String? customerId,
     int? dueAt,
     String? discountNote,
+    String saleType = 'retail', // 'retail' or 'wholesale'
     required AppUser user,
   }) async {
     final db = await AppDb.get();
@@ -1056,6 +1067,7 @@ class Repo {
         'customer_id': customerId,
         'total': total,
         'status': 'done',
+        'sale_type': saleType == 'wholesale' ? 'wholesale' : 'retail',
         'created_at': now,
         // With EFRIS on, every sale is owed to URA. This phone sends it (see Efris.submit).
         if (efrisOn) 'efris_state': 'pending',
@@ -1293,6 +1305,10 @@ class Repo {
         .first;
     out.sales = a['t'] as int;
     out.count = a['c'] as int;
+    out.wholesaleSales = (await db.rawQuery(
+                "SELECT COALESCE(SUM(total),0) AS t FROM sales WHERE status='done' AND sale_type='wholesale' AND created_at>=? AND created_at<?",
+                [from, to]))
+            .first['t'] as int;
     final pr = (await db.rawQuery(
             "SELECT COALESCE(SUM(i.line_total - i.cost),0) AS p FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
             [from, to]))

@@ -10,6 +10,20 @@ class Strings {
   }
 
   static const Map<String, String> _en = {
+    // retail / wholesale
+    'pm_title': 'We sell',
+    'pm_hint': 'Retail, wholesale, or both. With both, every product can have a retail and a wholesale price, and the sell screen gets a switch.',
+    'pm_retail': 'Retail',
+    'pm_wholesale': 'Wholesale',
+    'pm_both': 'Retail & wholesale',
+    'price_retail': 'Retail price',
+    'price_wholesale': 'Wholesale price',
+    'price_wholesale_hint': 'Same unit and quantity as the retail price. Leave empty to sell at the retail price.',
+    'ws_short': 'Wholesale',
+    'ws_sale': 'Wholesale sale',
+    'ws_sales': 'Wholesale sales',
+    'retail_sales': 'Retail sales',
+    'ws_discount_cleared': 'Prices changed. Discounts on the cart were cleared.',
     // variants: sizes, styles, colours (clothes, shoes...)
     'variants': 'Sizes, styles & colours',
     'var_count': '{n} variants',
@@ -573,6 +587,20 @@ class Strings {
   };
 
   static const Map<String, String> _lg = {
+    // retail / wholesale
+    'pm_title': 'Tutunda',
+    'pm_hint': 'Okutunda mu butono, mu bungi, oba byombi. Bwe kiba byombi, buli kintu kisobola okuba n’ebbeeyi y’obutono n’ey’obungi, era ku lupapula lw’okutunda wabaawo akabonero ak’okukyusa.',
+    'pm_retail': 'Obutono',
+    'pm_wholesale': 'Obungi',
+    'pm_both': 'Obutono n’obungi',
+    'price_retail': 'Ebbeeyi y’obutono',
+    'price_wholesale': 'Ebbeeyi y’obungi',
+    'price_wholesale_hint': 'Ekipimo n’obungi bye bimu n’ebbeeyi y’obutono. Kireke bwereere okutunda ku bbeeyi y’obutono.',
+    'ws_short': 'Obungi',
+    'ws_sale': 'Okutunda mu bungi',
+    'ws_sales': 'Ebitundiddwa mu bungi',
+    'retail_sales': 'Ebitundiddwa mu butono',
+    'ws_discount_cleared': 'Ebbeeyi zikyuse. Okuwanyisa ku kapapula kuggiddwawo.',
     // variants: sizes, styles, colours (clothes, shoes...)
     'variants': 'Obunene, engeri n’langi',
     'var_count': '{n} ebika',
@@ -874,6 +902,20 @@ class Strings {
   };
 
   static const Map<String, String> _sw = {
+    // retail / wholesale
+    'pm_title': 'Tunauza',
+    'pm_hint': 'Rejareja, jumla, au vyote viwili. Ukichagua vyote, kila bidhaa inaweza kuwa na bei ya rejareja na ya jumla, na skrini ya kuuza ina swichi.',
+    'pm_retail': 'Rejareja',
+    'pm_wholesale': 'Jumla',
+    'pm_both': 'Rejareja na jumla',
+    'price_retail': 'Bei ya rejareja',
+    'price_wholesale': 'Bei ya jumla',
+    'price_wholesale_hint': 'Kipimo na kiasi sawa na bei ya rejareja. Acha wazi ili kuuza kwa bei ya rejareja.',
+    'ws_short': 'Jumla',
+    'ws_sale': 'Mauzo ya jumla',
+    'ws_sales': 'Mauzo ya jumla',
+    'retail_sales': 'Mauzo ya rejareja',
+    'ws_discount_cleared': 'Bei zimebadilika. Punguzo kwenye kikapu liliondolewa.',
     // variants: sizes, styles, colours (clothes, shoes...)
     'variants': 'Ukubwa, mitindo na rangi',
     'var_count': 'Aina {n}',

@@ -22,21 +22,22 @@ int variantCombos(List<String> sizes, List<String> styles, List<String> colors) 
 }
 
 /// While selling: choose which size / style / colour of the product the customer takes.
-Future<ProductVariant?> pickVariant(BuildContext context, Product p) async {
+Future<ProductVariant?> pickVariant(BuildContext context, Product p, {bool wholesale = false}) async {
   final vs = await Repo.variants(p.id);
   if (!context.mounted) return null;
   if (vs.isEmpty) return null;
   return showModalBottomSheet<ProductVariant>(
     context: context,
     isScrollControlled: true,
-    builder: (_) => _VariantPicker(product: p, variants: vs),
+    builder: (_) => _VariantPicker(product: p, variants: vs, wholesale: wholesale),
   );
 }
 
 class _VariantPicker extends StatefulWidget {
   final Product product;
   final List<ProductVariant> variants;
-  const _VariantPicker({required this.product, required this.variants});
+  final bool wholesale;
+  const _VariantPicker({required this.product, required this.variants, this.wholesale = false});
   @override
   State<_VariantPicker> createState() => _VariantPickerState();
 }
@@ -72,7 +73,7 @@ class _VariantPickerState extends State<_VariantPicker> {
               itemCount: shown.length,
               itemBuilder: (_, i) {
                 final v = shown[i];
-                final pv = p.withVariant(v);
+                final pv = p.withVariant(v).atTier(widget.wholesale);
                 final out = v.stock <= 0;
                 return ListTile(
                   title: Text(v.label, style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -98,6 +99,7 @@ Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
   final styles = TextEditingController();
   final colors = TextEditingController();
   final price = TextEditingController();
+  final wprice = TextEditingController();
   final n = await showDialog<int>(
     context: context,
     builder: (ctx) => StatefulBuilder(
@@ -129,6 +131,10 @@ Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
               ),
               const SizedBox(height: 10),
               moneyField(price, ctx.tr('var_price'), onChanged: (_) => setS(() {})),
+              if (ctx.app.sellsBoth) ...[
+                const SizedBox(height: 10),
+                moneyField(wprice, ctx.tr('price_wholesale')),
+              ],
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(ctx.tr('var_price_hint'), style: TextStyle(color: Theme.of(ctx).hintColor, fontSize: 12)),
@@ -153,6 +159,7 @@ Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
                           styles: splitVariantList(styles.text),
                           colors: splitVariantList(colors.text),
                           price: int.tryParse(price.text),
+                          wholesalePrice: int.tryParse(wprice.text),
                           by: ctx.me,
                         );
                         if (ctx.mounted) Navigator.pop(ctx, made);
@@ -171,6 +178,7 @@ Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
   styles.dispose();
   colors.dispose();
   price.dispose();
+  wprice.dispose();
   return n;
 }
 
@@ -224,6 +232,7 @@ class _VariantsScreenState extends State<VariantsScreen> {
     final style = TextEditingController(text: v.style ?? '');
     final color = TextEditingController(text: v.color ?? '');
     final price = TextEditingController(text: v.price == null ? '' : '${v.price}');
+    final wprice = TextEditingController(text: v.wholesalePrice == null ? '' : '${v.wholesalePrice}');
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -237,6 +246,10 @@ class _VariantsScreenState extends State<VariantsScreen> {
             TextField(controller: color, decoration: deco(ctx.tr('var_color'))),
             const SizedBox(height: 10),
             moneyField(price, ctx.tr('var_price')),
+            if (ctx.app.sellsBoth) ...[
+              const SizedBox(height: 10),
+              moneyField(wprice, ctx.tr('price_wholesale')),
+            ],
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(ctx.tr('var_price_hint'), style: TextStyle(color: Theme.of(ctx).hintColor, fontSize: 12)),
@@ -250,13 +263,15 @@ class _VariantsScreenState extends State<VariantsScreen> {
       ),
     );
     final s = size.text, st = style.text, c = color.text, pr = int.tryParse(price.text);
+    final wpr = int.tryParse(wprice.text);
+    wprice.dispose();
     size.dispose();
     style.dispose();
     color.dispose();
     price.dispose();
     if (ok != true || !mounted) return;
     try {
-      await Repo.updateVariant(id: v.id, size: s, style: st, color: c, price: pr, by: context.me);
+      await Repo.updateVariant(id: v.id, size: s, style: st, color: c, price: pr, wholesalePrice: wpr, by: context.me);
       if (mounted) toast(context, context.tr('saved'));
     } catch (e) {
       if (mounted) toast(context, errMsg(context, e));
@@ -352,7 +367,7 @@ class _VariantsScreenState extends State<VariantsScreen> {
               for (final v in _vs)
                 ListTile(
                   title: Text(v.label, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(_p.withVariant(v).priceLabel),
+                  subtitle: Text(_p.withVariant(v).priceLine(context.app.sellsBoth, t('ws_short'))),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                     Text(
                       fmtQty(v.stock, _p.baseUnit),

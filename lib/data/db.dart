@@ -9,7 +9,7 @@ import '../cloud/sync_tables.dart';
 /// phone in place without losing data.
 class AppDb {
   static Database? _db;
-  static const int _latest = 9;
+  static const int _latest = 10;
 
   static Future<Database> get() async {
     if (_db != null) return _db!;
@@ -173,6 +173,15 @@ class AppDb {
       'DROP TABLE label_queue',
       'ALTER TABLE label_queue_v9 RENAME TO label_queue',
       ..._tableTriggers('product_variants', 'id'),
+    ],
+    // v10: retail and wholesale. A product can carry a second (wholesale) price, a variant too, and every sale
+    //      remembers which kind it was. 0 / null = no wholesale price (the retail price is used).
+    10: [
+      'ALTER TABLE products ADD COLUMN wholesale_price INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE product_variants ADD COLUMN wholesale_price INTEGER',
+      "ALTER TABLE sales ADD COLUMN sale_type TEXT NOT NULL DEFAULT 'retail'",
+      // the shop's price mode is a shared setting: refresh the triggers that watch the shared settings
+      ..._settingsTriggers(replace: true),
     ],
   };
 

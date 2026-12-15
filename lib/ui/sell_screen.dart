@@ -33,6 +33,32 @@ class _SellScreenState extends State<SellScreen> {
   String _lastCode = '';
   DateTime _lastCodeAt = DateTime(2000);
   final List<SaleLine> _cart = [];
+
+  /// Retail / wholesale switch (only for shops that sell both). It goes back to retail after each sale.
+  bool _wholesale = false;
+  bool get _tierWholesale => context.app.sellsBoth && _wholesale;
+
+  /// 'retail' or 'wholesale': what the sale being made is recorded as.
+  String get _saleType => context.app.priceMode == 'both' ? (_wholesale ? 'wholesale' : 'retail') : context.app.priceMode;
+
+  /// The product priced for the current sale type.
+  Product _priced(Product p) => p.atTier(_tierWholesale);
+
+  /// Switching retail <-> wholesale re-prices everything already in the cart (discounts are cleared).
+  void _setWholesale(bool w) {
+    if (w == _wholesale) return;
+    final rounding = context.app.rounding;
+    var cleared = false;
+    setState(() {
+      _wholesale = w;
+      for (final l in _cart) {
+        if (l.discount > 0) cleared = true;
+        l.product = l.product.atTier(context.app.sellsBoth && w);
+        l.setList(lineTotal(l.qty, l.product.price, l.product.priceQty, rounding));
+      }
+    });
+    if (cleared) toast(context, context.tr('ws_discount_cleared'));
+  }
   List<Product> _results = [];
   Product? _pending;
   bool _checkingOut = false;
@@ -113,7 +139,8 @@ class _SellScreenState extends State<SellScreen> {
   /// Pieces with no special units go straight into the cart (+1 per scan).
   bool _isSimple(Product p, List<ProductUnit> units) => isCountUnit(p.baseUnit) && units.length == 1;
 
-  void _bump(Product p) {
+  void _bump(Product picked) {
+    final p = _priced(picked);
     final rounding = context.app.rounding;
     setState(() {
       final i = _cart.indexWhere((l) => l.product.id == p.id && l.product.variantId == p.variantId);
@@ -149,10 +176,11 @@ class _SellScreenState extends State<SellScreen> {
     var p = picked;
     if (p.hasVariants && p.variantId == null) {
       // sizes / styles / colours: ask which one the customer takes
-      final v = await pickVariant(context, p);
+      final v = await pickVariant(context, p, wholesale: _tierWholesale);
       if (v == null || !mounted) return;
       p = p.withVariant(v);
     }
+    p = _priced(p);
     final units = await Repo.unitsFor(p);
     if (!mounted) return;
     if (_isSimple(p, units)) {
@@ -197,7 +225,7 @@ class _SellScreenState extends State<SellScreen> {
     final unknown = '${context.tr('unknown_code')}: $code';
     final hit = await Repo.lookupCode(code);
     if (hit == null) return ScanReply(unknown);
-    final p = hit.forSale; // a variant's label gives that exact size / colour
+    final p = _priced(hit.forSale); // a variant's label gives that exact size / colour
     if (p.hasVariants && p.variantId == null) {
       // the code of the whole product: close the scanner, then ask which size / colour
       _pending = p;
@@ -258,7 +286,7 @@ class _SellScreenState extends State<SellScreen> {
   }
 
   String _receipt(List<SaleLine> lines, int total, List<PaymentInput> pays, int credit, String? customer,
-      [FiscalInfo? fiscal]) {
+      [FiscalInfo? fiscal, bool wholesale = false]) {
     final paid = <String, int>{};
     for (final p in pays) {
       paid[p.method] = (paid[p.method] ?? 0) + p.amount;
@@ -277,6 +305,7 @@ class _SellScreenState extends State<SellScreen> {
       cashier: context.me.displayName,
       fiscal: fiscal,
       tin: context.app.efrisTin,
+      wholesale: wholesale,
     );
   }
 
@@ -375,6 +404,7 @@ class _SellScreenState extends State<SellScreen> {
   Future<void> _completeSale(List<SaleLine> lines, CheckoutResult res, {required bool clearCart}) async {
     final total = lines.fold<int>(0, (s, l) => s + l.total);
     final paid = res.payments.fold<int>(0, (s, p) => s + p.amount);
+    final saleType = _saleType; // read now: the switch goes back to retail once the sale is done
     var saleId = '';
     try {
       saleId = await Repo.createSale(
@@ -383,6 +413,7 @@ class _SellScreenState extends State<SellScreen> {
         customerId: res.customerId,
         dueAt: res.dueAt,
         discountNote: _discNotes.join('; '),
+        saleType: saleType,
         user: context.me,
       );
     } catch (e) {
@@ -391,7 +422,12 @@ class _SellScreenState extends State<SellScreen> {
     }
     if (!mounted) return;
     _discNotes.clear();
-    if (clearCart) setState(_cart.clear);
+    if (clearCart) {
+      setState(() {
+        _cart.clear();
+        _wholesale = false;
+      });
+    }
 
     // 1. The drawer opens first, so the cashier can give change at once (it does not wait for URA or the printer).
     if (Platform.isWindows) {
@@ -409,7 +445,8 @@ class _SellScreenState extends State<SellScreen> {
     }
 
     // 3. The receipt.
-    final text = _receipt(lines, total, res.payments, total - paid, res.customerName, fiscal);
+    final text = _receipt(lines, total, res.payments, total - paid, res.customerName, fiscal,
+        saleType == 'wholesale' && context.app.sellsBoth);
     final qr = (fiscal != null && fiscal.done) ? fiscal.qr : null;
     if (Platform.isWindows) {
       // Print in the background so the screen does not wait for the printer.
@@ -532,6 +569,24 @@ class _SellScreenState extends State<SellScreen> {
               ),
             ]),
           ),
+        if (context.app.sellsBoth)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment<bool>(
+                      value: false, label: Text(t('pm_retail')), icon: const Icon(Icons.storefront_outlined)),
+                  ButtonSegment<bool>(
+                      value: true, label: Text(t('pm_wholesale')), icon: const Icon(Icons.inventory_2_outlined)),
+                ],
+                selected: {_wholesale},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) => _setWholesale(s.first),
+              ),
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.all(12),
           child: Row(children: [
@@ -562,8 +617,8 @@ class _SellScreenState extends State<SellScreen> {
                     ListTile(
                       title: Text(p.name),
                       subtitle: Text(p.hasVariants
-                          ? '${p.priceLabel} · ${t('var_count', {'n': '${p.variantCount}'})}'
-                          : p.priceLabel),
+                          ? '${_priced(p).priceLabel} · ${t('var_count', {'n': '${p.variantCount}'})}'
+                          : _priced(p).priceLabel),
                       trailing: Text(p.isService ? t('service') : fmtQty(p.stock, p.baseUnit)),
                       onTap: () => _addProduct(p),
                     ),

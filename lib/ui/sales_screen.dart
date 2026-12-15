@@ -84,7 +84,7 @@ class _SalesScreenState extends State<SalesScreen> {
                   title: Text(fmtMoney(s['total'] as int),
                       style: TextStyle(decoration: voided ? TextDecoration.lineThrough : null)),
                   subtitle: Text(
-                      '${fmtDateTime(s['created_at'] as int)} · ${s['cashier'] ?? ''}${s['customer'] == null ? '' : ' · ${s['customer']}'}${_fiscalTag(s)}'),
+                      '${fmtDateTime(s['created_at'] as int)} · ${s['cashier'] ?? ''}${s['customer'] == null ? '' : ' · ${s['customer']}'}${s['sale_type'] == 'wholesale' && context.app.sellsBoth ? ' · ${t('ws_short')}' : ''}${_fiscalTag(s)}'),
                   trailing: voided
                       ? Text(t('voided'), style: const TextStyle(color: kDebt))
                       : (me.has(Perm.voidSale)
