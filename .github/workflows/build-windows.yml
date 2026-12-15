@@ -17,15 +17,16 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check the Supabase secrets exist
+      - name: Check the cloud lock is switched on
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "SUPABASE_URL or SUPABASE_ANON_KEY is missing in Settings > Secrets > Actions."
+            echo "::error::SUPABASE_URL or SUPABASE_ANON_KEY is missing in Settings > Secrets and variables > Actions. Without them the app has no licence lock."
             exit 1
           fi
+          echo "Cloud lock settings found"
 
       - name: Create the Windows platform files
         run: |
@@ -37,8 +38,15 @@ jobs:
           cp -r "$RUNNER_TEMP/keep/lib" lib
           cp "$RUNNER_TEMP/keep/pubspec.yaml" pubspec.yaml
           rm -rf test
+          # the real Windows start-up code (database, daily backup, error log)
           cp tool/windows/platform_init.dart lib/core/platform_init.dart
-          flutter pub add sqflite_common_ffi path_provider sqlite3_flutter_libs
+          # our icon and name instead of the Flutter defaults
+          cp tool/windows/app_icon.ico windows/runner/resources/app_icon.ico
+          sed -i 's/L"sseddume_labs"/L"Sseddume Labs"/' windows/runner/main.cpp
+          sed -i -E 's/(VALUE "(FileDescription|ProductName)", )"sseddume_labs"/\1"Sseddume Labs"/' windows/runner/Runner.rc
+          flutter pub add sqflite_common_ffi path_provider
+          # older sqlite3 needs this to carry sqlite3.dll; newer sqlite3 does not, so it is allowed to be skipped
+          flutter pub add sqlite3_flutter_libs || echo "sqlite3_flutter_libs not needed with this sqlite3 version"
           flutter pub get
 
       - name: Build Windows
@@ -46,16 +54,51 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          # Clean the two secrets: remove spaces, new lines, quote marks, and a trailing / or /rest/v1
+          clean() { local v="$1"; v="${v//[$' \t\r\n']/}"; v="${v//\"/}"; v="${v//\'/}"; printf '%s' "$v"; }
+          URL="$(clean "$SUPABASE_URL")"
+          URL="${URL%/rest/v1*}"
+          URL="${URL%/}"
+          KEY="$(clean "$SUPABASE_ANON_KEY")"
+          echo "Supabase URL length: ${#URL}, key length: ${#KEY}"
           flutter build windows --release \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" 2>&1 | tee build.log
+            --dart-define=SUPABASE_URL="$URL" \
+            --dart-define=SUPABASE_ANON_KEY="$KEY" 2>&1 | tee build.log
+          if [ ! -f build/windows/x64/runner/Release/sseddume_labs.exe ]; then
+            echo "::error::The build finished but made no sseddume_labs.exe. See the log above."
+            exit 1
+          fi
 
       - name: Show the real error
         if: failure()
         run: |
           grep -n -i -E "error|failed|exception|not found" build.log | head -60 || true
+          echo "--------------- last lines of the build ---------------"
+          tail -n 40 build.log 2>/dev/null || true
+
+      - name: Add the Visual C++ runtime files (so it runs on a fresh PC)
+        run: |
+          for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+            cp "/c/Windows/System32/$f" build/windows/x64/runner/Release/ 2>/dev/null || echo "skipped $f"
+          done
+
+      - name: Make the installer (optional)
+        continue-on-error: true
+        run: |
+          choco install innosetup -y --no-progress || true
+          VER="$(grep '^version:' pubspec.yaml | sed -E 's/version: *//; s/\+.*//')"
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          mkdir -p installer_out
+          "$ISCC" "/DSourceDir=$(cygpath -w "$PWD/build/windows/x64/runner/Release")" "/DAppVersion=$VER" \
+            "/O$(cygpath -w "$PWD/installer_out")" "$(cygpath -w "$PWD/tool/windows/installer.iss")"
 
       - uses: actions/upload-artifact@v4
         with:
           name: sseddume-labs-windows
           path: build/windows/x64/runner/Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sseddume-labs-windows-setup
+          path: installer_out
+          if-no-files-found: ignore

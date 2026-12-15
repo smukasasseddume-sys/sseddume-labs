@@ -112,13 +112,26 @@ jobs:
           flutter analyze lib --no-fatal-infos --no-fatal-warnings 2>&1 | tee build.log
 
       - name: Build release APK
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          # Clean the two secrets: remove spaces, new lines, quote marks, and a trailing / or /rest/v1
+          clean() { local v="$1"; v="${v//[$' \t\r\n']/}"; v="${v//\"/}"; v="${v//\'/}"; printf '%s' "$v"; }
+          URL="$(clean "$SUPABASE_URL")"
+          URL="${URL%/rest/v1*}"
+          URL="${URL%/}"
+          KEY="$(clean "$SUPABASE_ANON_KEY")"
+          echo "Supabase URL length: ${#URL}, key length: ${#KEY}"
           flutter build apk --release --no-shrink --build-number ${{ github.run_number }} \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" 2>&1 | tee -a build.log
+            --dart-define=SUPABASE_URL="$URL" \
+            --dart-define=SUPABASE_ANON_KEY="$KEY" 2>&1 | tee -a build.log
+          # (shell: bash stops here if flutter failed, so the real error is shown below)
+          if [ ! -f build/app/outputs/flutter-apk/app-release.apk ]; then
+            echo "::error::The build finished but made no APK. See the log above."
+            exit 1
+          fi
 
       - name: Show the real error (runs only if the build failed)
         if: failure()
@@ -127,6 +140,8 @@ jobs:
           grep -n -E "error •|\.dart:[0-9]+:[0-9]+: Error|^Error|error:|What went wrong|Execution failed|Could not|A problem occurred|^e: " build.log 2>/dev/null | head -60 || true
           echo "--------------- context ---------------"
           grep -n -A14 "What went wrong" build.log | head -50 || true
+          echo "--------------- last lines of the build ---------------"
+          tail -n 40 build.log 2>/dev/null || true
 
       - name: Sign APK
         env:
