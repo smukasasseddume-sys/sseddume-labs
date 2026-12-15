@@ -2,16 +2,15 @@ import 'package:sqflite/sqflite.dart';
 import '../core/util.dart';
 import 'db.dart';
 import 'models.dart';
-import 'sync_repo.dart';
 
 class Summary {
   int sales = 0, count = 0, profit = 0, credit = 0, debtCollected = 0, expenses = 0;
 
-  /// Total of discounts given on the period's sales (already taken off [sales]).
-  int discounts = 0;
-
   /// Special orders delivered in the period: their profit is already inside [profit].
   int orderProfit = 0, orderCount = 0, orderNoCost = 0;
+
+  /// Money given away as discounts in the period (the sales figure is already after the discount).
+  int discounts = 0;
   final Map<String, int> byMethod = {};
   final Map<String, int> debtByMethod = {};
   final Map<String, int> orderByMethod = {};
@@ -230,15 +229,13 @@ class Repo {
       COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value
     FROM products p''';
 
-  /// [goodsOnly]: leave out services (for screens about stock, which services do not have).
-  static Future<List<Product>> products({String q = '', bool goodsOnly = false}) async {
+  static Future<List<Product>> products({String q = ''}) async {
     final db = await AppDb.get();
     final text = q.trim();
-    final g = goodsOnly ? " AND p.kind <> 'service'" : '';
     final rows = text.isEmpty
-        ? await db.rawQuery('$_prodSelect WHERE p.active=1$g ORDER BY p.name COLLATE NOCASE')
+        ? await db.rawQuery('$_prodSelect WHERE p.active=1 ORDER BY p.name COLLATE NOCASE')
         : await db.rawQuery(
-            '$_prodSelect WHERE p.active=1$g AND (p.name LIKE ? OR p.code LIKE ? OR p.category LIKE ?) '
+            '$_prodSelect WHERE p.active=1 AND (p.name LIKE ? OR p.code LIKE ? OR p.category LIKE ?) '
             'ORDER BY p.name COLLATE NOCASE',
             ['%$text%', '%$text%', '%$text%']);
     return rows.map(Product.fromRow).toList();
@@ -285,17 +282,13 @@ class Repo {
     required int reorder,
     required List<ProductUnit> units,
     String? factoryCode,
-    String taxCat = '01',
-    String? efrisCat,
-    String? efrisUnit,
-    String kind = 'good',
+    bool isService = false,
+    int unitCost = 0,
     required AppUser by,
   }) async {
     final db = await AppDb.get();
     final now = nowMs();
     final isNew = id == null;
-    final cat = (efrisCat ?? '').trim();
-    final unit = (efrisUnit ?? '').trim();
     final fc = (factoryCode ?? '').trim();
     final String pid = id ?? newId();
     await db.transaction((txn) async {
@@ -309,12 +302,10 @@ class Repo {
           'code': code,
           'price': price,
           'price_qty': priceQty,
-          'reorder_level': kind == 'service' ? 0 : reorder,
+          'reorder_level': isService ? 0 : reorder,
+          'is_service': isService ? 1 : 0,
+          'unit_cost': isService ? unitCost : 0,
           'active': 1,
-          'kind': kind,
-          'tax_cat': taxCat,
-          'efris_cat': cat.isEmpty ? null : cat,
-          'efris_unit': unit.isEmpty ? null : unit,
           'labeled_at': fc.isEmpty ? null : now,
           'created_at': now,
           'updated_at': now,
@@ -327,31 +318,21 @@ class Repo {
           await txn.insert('product_codes', {'code': fc, 'product_id': pid});
         }
       } else {
-        final cur = (await txn.query('products',
-                columns: ['base_unit', 'name', 'tax_cat', 'efris_cat', 'efris_unit', 'kind'], where: 'id=?', whereArgs: [pid]))
-            .first;
+        final cur = (await txn.query('products', columns: ['base_unit', 'is_service'], where: 'id=?', whereArgs: [pid])).first;
         final changeUnit = cur['base_unit'] != baseUnit;
-        // URA must hear about a change of name, tax category, commodity category or measure unit.
-        final fiscalChange = cur['name'] != name ||
-            (cur['tax_cat'] ?? '01') != taxCat ||
-            (cur['efris_cat'] ?? '') != cat ||
-            (cur['efris_unit'] ?? '') != unit ||
-            (cur['kind'] ?? 'good') != kind;
-        if (changeUnit && !await _hasNoRealHistory(txn, pid)) throw const AppError('unit_locked');
+        final changeService = (cur['is_service'] == 1) != isService;
+        if ((changeUnit || changeService) && !await _hasNoRealHistory(txn, pid)) throw const AppError('unit_locked');
         await txn.update(
             'products',
             {
               'name': name,
               'category': category,
               if (changeUnit) 'base_unit': baseUnit,
+              if (changeService) 'is_service': isService ? 1 : 0,
+              'unit_cost': isService ? unitCost : 0,
               'price': price,
               'price_qty': priceQty,
-              'reorder_level': kind == 'service' ? 0 : reorder,
-              'kind': kind,
-              'tax_cat': taxCat,
-              'efris_cat': cat.isEmpty ? null : cat,
-              'efris_unit': unit.isEmpty ? null : unit,
-              if (fiscalChange) 'efris_reg': null,
+              'reorder_level': isService ? 0 : reorder,
               'updated_at': now,
             },
             where: 'id=?',
@@ -462,8 +443,7 @@ class Repo {
     final db = await AppDb.get();
     final now = nowMs();
     await db.transaction((txn) async {
-      final kind = await txn.query('products', columns: ['kind'], where: 'id=?', whereArgs: [productId]);
-      if (kind.isNotEmpty && kind.first['kind'] == 'service') throw const AppError('service_no_stock');
+      await _refuseService(txn, productId);
       await txn.insert('stock_moves', {
         'id': newId(),
         'product_id': productId,
@@ -512,6 +492,12 @@ class Repo {
   }
 
   /// Staff counted the shelf: record the difference as an adjustment (loss or gain).
+  /// Services have no stock: refuse stock-in and counts for them.
+  static Future<void> _refuseService(DatabaseExecutor ex, String pid) async {
+    final r = await ex.query('products', columns: ['is_service'], where: 'id=?', whereArgs: [pid]);
+    if (r.isNotEmpty && r.first['is_service'] == 1) throw const AppError('service_no_stock');
+  }
+
   static Future<void> setStockCount({
     required Product p,
     required int actual,
@@ -519,18 +505,11 @@ class Repo {
     required AppUser by,
   }) async {
     if (p.isService) throw const AppError('service_no_stock');
+    final delta = actual - p.stock;
+    if (delta == 0) return;
+    final value = p.stock > 0 ? ((p.stockValue * delta) / p.stock).round() : 0;
     final db = await AppDb.get();
     await db.transaction((txn) async {
-      // Work from the ledger as it is NOW: a sale made while the shelf was being counted must not be lost.
-      final cur = (await txn.rawQuery(
-              'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE product_id=?',
-              [p.id]))
-          .first;
-      final have = cur['q'] as int;
-      final haveValue = cur['v'] as int;
-      final delta = actual - have;
-      if (delta == 0) return;
-      final value = have > 0 ? ((haveValue * delta) / have).round() : 0;
       await txn.insert('stock_moves', {
         'id': newId(),
         'product_id': p.id,
@@ -695,14 +674,16 @@ class Repo {
     required List<PaymentInput> payments,
     String? customerId,
     int? dueAt,
+    int discount = 0,
     String? discountNote,
     required AppUser user,
   }) async {
     final db = await AppDb.get();
     final block = (await getSetting('block_oversell')) == '1';
-    final efrisOn = (await getSetting('efris_on')) == '1';
-    final device = efrisOn ? await SyncRepo.deviceId() : null;
-    final total = lines.fold<int>(0, (s, l) => s + l.total);
+    final subtotal = lines.fold<int>(0, (s, l) => s + l.total);
+    if (discount < 0 || discount > subtotal) throw const AppError('bad_discount');
+    if (discount > 0 && !user.has(Perm.discount)) throw const AppError('discount_not_allowed');
+    final total = subtotal - discount;
     final paid = payments.fold<int>(0, (s, p) => s + p.amount);
     if (paid > total) throw const AppError('pay_too_much');
     final credit = total - paid;
@@ -712,7 +693,7 @@ class Repo {
       if (block) {
         final need = <String, int>{};
         for (final l in lines) {
-          if (l.product.isService) continue; // services have no stock
+          if (l.product.isService) continue; // services are never counted in stock
           need[l.product.id] = (need[l.product.id] ?? 0) + l.qty;
         }
         for (final e in need.entries) {
@@ -740,37 +721,40 @@ class Repo {
         'user_id': user.id,
         'customer_id': customerId,
         'total': total,
+        'discount': discount,
+        'discount_note': discountNote,
         'status': 'done',
         'created_at': now,
-        // With EFRIS on, every sale is owed to URA. This phone sends it (see Efris.submit).
-        if (efrisOn) 'efris_state': 'pending',
-        if (efrisOn) 'efris_dev': device,
       });
-      var discountSum = 0;
-      for (final l in lines) {
-        final service = l.product.isService;
-        final cost = service ? 0 : await _costFor(txn, l.product.id, l.qty);
-        discountSum += l.discount;
+      // The discount is shared over the lines in proportion to their price, so profit by product stays right.
+      var left = discount;
+      for (var i = 0; i < lines.length; i++) {
+        final l = lines[i];
+        final share = i == lines.length - 1 ? left : (subtotal == 0 ? 0 : discount * l.total ~/ subtotal);
+        left -= share;
+        final svc = l.product.isService;
+        final cost = svc ? l.product.unitCost * l.qty : await _costFor(txn, l.product.id, l.qty);
         await txn.insert('sale_items', {
           'id': newId(),
           'sale_id': id,
           'product_id': l.product.id,
           'qty': l.qty,
-          'line_total': l.total,
-          'list_total': l.listTotal,
+          'line_total': l.total - share,
+          'discount': share,
           'cost': cost,
         });
-        if (service) continue; // a service leaves nothing to count
-        await txn.insert('stock_moves', {
-          'id': newId(),
-          'product_id': l.product.id,
-          'kind': 'sale',
-          'qty': -l.qty,
-          'value': -cost,
-          'ref_id': id,
-          'user_id': user.id,
-          'created_at': now,
-        });
+        if (!svc) {
+          await txn.insert('stock_moves', {
+            'id': newId(),
+            'product_id': l.product.id,
+            'kind': 'sale',
+            'qty': -l.qty,
+            'value': -cost,
+            'ref_id': id,
+            'user_id': user.id,
+            'created_at': now,
+          });
+        }
       }
       for (final p in payments.where((p) => p.amount > 0)) {
         await txn.insert('payments', {
@@ -795,11 +779,6 @@ class Repo {
           'created_at': now,
         });
       }
-      // Every discount is written to the activity log, with who gave it and why.
-      if (discountSum > 0) {
-        final why = (discountNote ?? '').trim();
-        await audit(txn, user, 'discount', '$id: UGX $discountSum of ${total + discountSum}${why.isEmpty ? '' : ' ($why)'}');
-      }
       return id;
     });
     DataBus.i.bump();
@@ -811,17 +790,7 @@ class Repo {
     await db.transaction((txn) async {
       final s = (await txn.query('sales', where: 'id=?', whereArgs: [saleId])).first;
       if (s['status'] != 'done') return;
-      // A sale URA already has needs a credit note (done on URA's side); one it never received just stops waiting.
-      final fiscal = s['efris_state'] as String?;
-      await txn.update(
-          'sales',
-          {
-            'status': 'void',
-            if (fiscal == 'done') 'efris_state': 'credit_todo',
-            if (fiscal == 'pending' || fiscal == 'failed') 'efris_state': null,
-          },
-          where: 'id=?',
-          whereArgs: [saleId]);
+      await txn.update('sales', {'status': 'void'}, where: 'id=?', whereArgs: [saleId]);
       final moves =
           await txn.query('stock_moves', where: "ref_id=? AND kind='sale'", whereArgs: [saleId]);
       for (final m in moves) {
@@ -857,8 +826,7 @@ class Repo {
   static Future<Map<String, List<Map<String, Object?>>>> saleDetail(String saleId) async {
     final db = await AppDb.get();
     final items = await db.rawQuery('''
-      SELECT p.name AS name, p.base_unit AS base_unit, p.tax_cat AS tax_cat, i.qty AS qty, i.line_total AS total,
-        COALESCE(i.list_total, i.line_total) AS list_total
+      SELECT p.name AS name, p.base_unit AS base_unit, i.qty AS qty, i.line_total AS total, i.discount AS discount
       FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id=?''', [saleId]);
     final pays = await db.query('payments', where: 'sale_id=?', whereArgs: [saleId]);
     return {'items': items, 'pays': pays};
@@ -972,16 +940,15 @@ class Repo {
         .first;
     out.sales = a['t'] as int;
     out.count = a['c'] as int;
+    out.discounts = Sqflite.firstIntValue(await db.rawQuery(
+            "SELECT COALESCE(SUM(discount),0) FROM sales WHERE status='done' AND created_at>=? AND created_at<?",
+            [from, to])) ??
+        0;
     final pr = (await db.rawQuery(
             "SELECT COALESCE(SUM(i.line_total - i.cost),0) AS p FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
             [from, to]))
         .first;
     out.profit = pr['p'] as int;
-    final dc = (await db.rawQuery(
-            "SELECT COALESCE(SUM(COALESCE(i.list_total, i.line_total) - i.line_total),0) AS d FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
-            [from, to]))
-        .first;
-    out.discounts = dc['d'] as int;
     final ord = (await db.rawQuery(
             "SELECT COALESCE(SUM(price - cost),0) AS p, COUNT(*) AS c, "
             "COALESCE(SUM(CASE WHEN cost=0 THEN 1 ELSE 0 END),0) AS z FROM special_orders "
@@ -1366,13 +1333,6 @@ class Repo {
     }
     out.sort((a, b) => a.expiry.compareTo(b.expiry));
     return out;
-  }
-
-  // ---------------- cash drawer ----------------
-  /// Every time the drawer is opened without a sale ("No sale") it is written to the audit log.
-  static Future<void> logDrawerOpen(AppUser by, String? note) async {
-    final db = await AppDb.get();
-    await audit(db, by, 'drawer_open', (note ?? '').trim().isEmpty ? null : note!.trim());
   }
 
   // ---------------- cash drawer shifts ----------------

@@ -6,7 +6,6 @@ import 'common.dart';
 import 'installer_console.dart';
 import '../cloud/cloud_auth.dart';
 import 'cash_close_screen.dart';
-import 'efris_screen.dart';
 import 'cloud_screens.dart';
 import 'expenses_screen.dart';
 import 'suppliers_screen.dart';
@@ -33,13 +32,6 @@ class MoreScreen extends StatelessWidget {
             leading: const Icon(Icons.lock_clock),
             title: Text(t('close_cash')),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CashCloseScreen())),
-          ),
-        if (me.has(Perm.settings) && context.app.cloudAvailable)
-          ListTile(
-            leading: const Icon(Icons.verified),
-            title: Text(t('efris_title')),
-            subtitle: Text(context.app.efrisOn ? t('efris_on_short') : t('efris_off_short')),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const EfrisScreen())),
           ),
         if (me.has(Perm.expenses))
           ListTile(

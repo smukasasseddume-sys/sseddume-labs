@@ -7,7 +7,6 @@ import '../data/repo.dart';
 import 'common.dart';
 import 'profit_screen.dart';
 import 'receipt_view.dart';
-import '../data/efris_repo.dart';
 
 enum _Period { today, week, month }
 
@@ -83,7 +82,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
     b.writeln('${app.shopName} - ${app.tr('reports')}');
     b.writeln('${fmtDateTime(nowMs())}');
     b.writeln('${app.tr('sales_total')}: ${fmtMoney(_cur.sales)} (${_cur.count})');
-    if (_cur.discounts > 0) b.writeln('${app.tr('discounts_given')}: ${fmtMoney(_cur.discounts)}');
     if (app.user!.has(Perm.profit)) {
       b.writeln('${app.tr('gross_profit')}: ${fmtMoney(_cur.profit)}');
       b.writeln('${app.tr('expenses_total')}: ${fmtMoney(_cur.expenses)}');
@@ -114,7 +112,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ReportSection(tr('sales_total'), [
         [tr('sales_total'), fmtMoney(_cur.sales)],
         [tr('sales_count'), '${_cur.count}'],
-        if (_cur.discounts > 0) [tr('discounts_given'), fmtMoney(_cur.discounts)],
         if (canProfit) [tr('gross_profit'), fmtMoney(_cur.profit)],
         if (canProfit) [tr('expenses_total'), fmtMoney(_cur.expenses)],
         if (canProfit) [tr('net_profit'), fmtMoney(_cur.profit - _cur.expenses)],
@@ -171,13 +168,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _void(String saleId) async {
-    final fiscal = await EfrisRepo.fiscalRow(saleId);
-    if (!mounted) return;
-    if (fiscal?['efris_state'] == 'done') {
-      // URA already has this sale: voiding it here does not undo it there.
-      final ok = await confirmDialog(context, context.tr('void'), body: context.tr('void_fiscal_warn'));
-      if (!ok || !mounted) return;
-    }
     final reason = await askText(context, context.tr('void_reason'), label: context.tr('reason'));
     if (reason == null || reason.isEmpty || !mounted) return;
     try {
@@ -242,8 +232,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
             Text(fmtMoney(_cur.sales),
                 style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: kGreen)),
             Text('${_cur.count} ${t('sales_count')}'),
-            if (_cur.discounts > 0)
-              Text('${t('discounts_given')}: ${fmtMoney(_cur.discounts)}', style: const TextStyle(color: kDebt)),
             const SizedBox(height: 4),
             if (growth != null)
               Row(children: [
@@ -257,6 +245,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               Text(t('no_comparison')),
             if (me.has(Perm.profit)) ...[
               const Divider(height: 24),
+              if (_cur.discounts > 0) _row(t('discounts_given'), fmtMoney(_cur.discounts), color: kDebt),
               _row(t('gross_profit'), fmtMoney(_cur.profit)),
               if (_cur.orderCount > 0) _row(t('profit_special_orders'), fmtMoney(_cur.orderProfit)),
               _row(t('expenses_total'), fmtMoney(_cur.expenses), color: _cur.expenses > 0 ? kDebt : null),

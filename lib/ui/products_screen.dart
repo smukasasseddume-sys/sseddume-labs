@@ -159,9 +159,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
             Text(p.name, style: Theme.of(ctx).textTheme.titleLarge),
             Text(p.priceLabel),
             const SizedBox(height: 8),
-            if (p.isService)
-              Text(t('service'), style: const TextStyle(fontWeight: FontWeight.w700))
-            else ...[
+            if (p.isService) ...[
+              Text(t('service_tag'), style: const TextStyle(fontWeight: FontWeight.w700, color: kGreen)),
+              if (me.has(Perm.viewCost) && p.unitCost > 0)
+                Text('${t('order_cost')}: ${fmtMoney(p.unitCost)} / ${p.baseUnit}'),
+            ] else ...[
               Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}',
                   style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : kGreen)),
               if (me.has(Perm.viewCost)) Text('${t('stock_value')}: ${fmtMoney(p.stockValue)}'),
@@ -355,7 +357,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                       ]),
                       trailing: Text(
-                        p.isService ? t('service') : fmtQty(p.stock, p.baseUnit),
+                        p.isService ? t('service_tag') : fmtQty(p.stock, p.baseUnit),
                         style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : null),
                       ),
                       onTap: () => _openSheet(p),
@@ -611,7 +613,7 @@ class _StockInSheetState extends State<StockInSheet> {
                 : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _sup = null)),
             onTap: () async {
               final s = await pickSupplier(context);
-              if (s != null) setState(() => _sup = s);
+              if (s != null && mounted) setState(() => _sup = s);
             },
           ),
           if (_sup != null) ...[

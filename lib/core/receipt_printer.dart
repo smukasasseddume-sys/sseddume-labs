@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:barcode/barcode.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -84,7 +83,8 @@ class Escpos {
     return out;
   }
 
-  static Uint8List receipt(String text, {required int mm, bool cut = true, int feed = 4, String? qr}) {
+  static Uint8List receipt(String text,
+      {required int mm, bool cut = true, bool drawer = false, int feed = 4}) {
     final b = BytesBuilder();
     b.add([0x1B, 0x40]); // initialise
     b.add([0x1B, 0x74, 0x00]); // code page 0
@@ -93,39 +93,16 @@ class Escpos {
       b.add(l.codeUnits);
       b.addByte(0x0A);
     }
-    if (qr != null && qr.isNotEmpty) b.add(qrCode(qr, mm: mm));
     b.add([0x1B, 0x64, feed]); // feed lines
     if (cut) b.add([0x1D, 0x56, 0x42, 0x00]); // partial cut
+    if (drawer) b.add(_kick);
     return b.toBytes();
   }
 
-  /// The printer's own QR command (GS ( k): centred, low error correction so URA's long text still fits.
-  static List<int> qrCode(String data, {required int mm}) {
-    final d = ascii(data).codeUnits;
-    if (d.isEmpty || d.length > 700) return const [];
-    final n = d.length + 3;
-    final size = mm <= 60 ? 5 : 6;
-    return [
-      0x1B, 0x61, 0x01, // centre
-      0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00, // model 2
-      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, size, // module size
-      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x30, // error correction L
-      0x1D, 0x28, 0x6B, n & 0xFF, (n >> 8) & 0xFF, 0x31, 0x50, 0x30, ...d, // store
-      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30, // print
-      0x0A,
-      0x1B, 0x61, 0x00, // left again
-    ];
-  }
+  static const List<int> _kick = [0x1B, 0x70, 0x00, 0x19, 0xFA];
 
-  /// Cash-drawer pulse (ESC p). [pin] 0 = connector pin 2 (almost every drawer), 1 = pin 5.
-  /// [onMs] / [offMs] are the pulse on and off times (the printer counts in 2 ms steps).
-  static List<int> kick({int pin = 0, int onMs = 100, int offMs = 500}) {
-    int step(int ms) => (ms ~/ 2).clamp(1, 255).toInt();
-    return [0x1B, 0x70, pin == 1 ? 1 : 0, step(onMs), step(offMs)];
-  }
-
-  static Uint8List drawerOnly({int pin = 0, int onMs = 100, int offMs = 500}) =>
-      Uint8List.fromList([0x1B, 0x40, ...kick(pin: pin, onMs: onMs, offMs: offMs)]);
+  static Uint8List drawerOnly() =>
+      Uint8List.fromList([0x1B, 0x40, ..._kick]);
 }
 
 /// Per-PC printer settings, stored as a small file (never synced).
@@ -137,13 +114,7 @@ class PrinterConfig {
   String detectedWhy = '';
   bool autoPrint = true;
   bool cut = true;
-
-  /// When the cash drawer opens by itself after a sale: off | cash (only when cash was received) | all.
-  String drawerMode = 'off';
-  int drawerPin = 0; // 0 = pin 2 (most drawers), 1 = pin 5
-  int drawerPulseMs = 100;
-
-  bool get drawer => drawerMode != 'off';
+  bool drawer = false;
 
   int get widthMm =>
       paperMm > 0 ? paperMm : (detectedMm > 0 ? detectedMm : 57);
@@ -169,11 +140,7 @@ class PrinterConfig {
         c.detectedWhy = (m['detectedWhy'] ?? '').toString();
         c.autoPrint = m['autoPrint'] != false;
         c.cut = m['cut'] != false;
-        // Older versions only had a yes/no switch that opened the drawer after every printed receipt.
-        final dm = (m['drawerMode'] ?? (m['drawer'] == true ? 'cash' : 'off')).toString();
-        c.drawerMode = (dm == 'cash' || dm == 'all') ? dm : 'off';
-        c.drawerPin = (m['drawerPin'] as num?)?.toInt() == 1 ? 1 : 0;
-        c.drawerPulseMs = ((m['drawerPulseMs'] as num?)?.toInt() ?? 100).clamp(20, 500).toInt();
+        c.drawer = m['drawer'] == true;
       }
     } catch (_) {}
     return c;
@@ -191,9 +158,7 @@ class PrinterConfig {
         'detectedWhy': detectedWhy,
         'autoPrint': autoPrint,
         'cut': cut,
-        'drawerMode': drawerMode,
-        'drawerPin': drawerPin,
-        'drawerPulseMs': drawerPulseMs,
+        'drawer': drawer,
       }));
     } catch (_) {}
   }
@@ -290,42 +255,26 @@ $bytes = [IO.File]::ReadAllBytes($File)
   }
 
   /// Silent when auto-print is off or no printer is chosen.
-  static Future<String?> autoPrint(String text, {String? qr}) async {
+  static Future<String?> autoPrint(String text) async {
     if (!Platform.isWindows) return null;
     final c = await PrinterConfig.load();
     if (!c.autoPrint || c.printer.isEmpty) return null;
-    return _send(text, qr: qr);
+    return _send(text);
   }
 
   /// Returns null on success, or a message.
-  static Future<String?> printText(String text, {String? qr}) => _send(text, qr: qr);
+  static Future<String?> printText(String text) => _send(text);
 
   static Future<String?> printTest() => _send(null);
 
-  /// Opens the drawer on request (the test button, "No sale").
   static Future<String?> openDrawer() async {
     if (!Platform.isWindows) return 'This works on the Windows PC version only.';
     final c = await PrinterConfig.load();
     if (c.printer.isEmpty) return 'Choose a printer first.';
-    return _spool(c.printer, Escpos.drawerOnly(pin: c.drawerPin, onMs: c.drawerPulseMs));
+    return _spool(c.printer, Escpos.drawerOnly());
   }
 
-  /// Right after a sale: opens the drawer when the PC is set to (every sale, or only when cash came in).
-  /// It does not depend on auto-print and does not wait for the receipt, so the cashier can give change at once.
-  static Future<String?> drawerForSale({required bool hasCash}) async {
-    if (!Platform.isWindows) return null;
-    final c = await PrinterConfig.load();
-    if (c.printer.isEmpty) return null;
-    final want = c.drawerMode == 'all' || (c.drawerMode == 'cash' && hasCash);
-    if (!want) return null;
-    // The pulse is a thermal-printer command. A normal (PDF) printer would print it as rubbish.
-    if (modeFor(c.mode, c.printer) != 'raw') {
-      return 'The drawer needs the printer in thermal mode (Printer settings > Print mode).';
-    }
-    return _spool(c.printer, Escpos.drawerOnly(pin: c.drawerPin, onMs: c.drawerPulseMs));
-  }
-
-  static Future<String?> _send(String? text, {String? qr}) async {
+  static Future<String?> _send(String? text) async {
     if (!Platform.isWindows) {
       return 'Direct printing works on the Windows PC version only.';
     }
@@ -386,9 +335,10 @@ $bytes = [IO.File]::ReadAllBytes($File)
 
       String? err;
       if (mode == 'raw') {
-        err = await _spool(name, Escpos.receipt(body, mm: mm, cut: cfg.cut, qr: qr));
+        err = await _spool(
+            name, Escpos.receipt(body, mm: mm, cut: cfg.cut, drawer: cfg.drawer));
       } else {
-        final bytes = await _pdf(body, mm, qr: qr);
+        final bytes = await _pdf(body, mm);
         final ok = await Printing.directPrintPdf(
           printer: p,
           onLayout: (_) async => bytes,
@@ -402,33 +352,18 @@ $bytes = [IO.File]::ReadAllBytes($File)
     }
   }
 
-  static Future<Uint8List> _pdf(String text, int mm, {String? qr}) async {
+  static Future<Uint8List> _pdf(String text, int mm) async {
     final fs = PaperDetect.fitFont(text, mm);
     final lines = text.split('\n').length;
     final w = mm * PdfPageFormat.mm;
     final margin = 2 * PdfPageFormat.mm;
-    final hasQr = qr != null && qr.isNotEmpty;
-    final qrSize = (mm <= 60 ? 30 : 36) * PdfPageFormat.mm;
-    final h = (lines + 2) * fs * 1.4 + margin * 2 + (hasQr ? qrSize + 8 : 0);
+    final h = (lines + 2) * fs * 1.4 + margin * 2;
     final doc = pw.Document();
     doc.addPage(pw.Page(
       pageFormat: PdfPageFormat(w, h, marginAll: margin),
-      build: (_) => pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-        pw.Text(text,
-            softWrap: false,
-            style: pw.TextStyle(font: pw.Font.courier(), fontSize: fs)),
-        if (hasQr) ...[
-          pw.SizedBox(height: 4),
-          pw.Center(
-            child: pw.BarcodeWidget(
-              barcode: Barcode.qrCode(errorCorrectLevel: BarcodeQRCorrectionLevel.low),
-              data: qr,
-              width: qrSize,
-              height: qrSize,
-            ),
-          ),
-        ],
-      ]),
+      build: (_) => pw.Text(text,
+          softWrap: false,
+          style: pw.TextStyle(font: pw.Font.courier(), fontSize: fs)),
     ));
     return doc.save();
   }

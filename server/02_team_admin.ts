@@ -47,7 +47,7 @@ const USER_RE = /^[a-z0-9._-]{2,30}$/;
 const ROLES = ["manager", "cashier", "stock"];
 const PERMS = [
   "sell", "voidSale", "viewCost", "editProducts", "stockIn", "adjustStock", "customers",
-  "creditOverride", "reports", "profit", "orders", "expenses", "deleteData", "suppliers", "closeCash", "discount",
+  "creditOverride", "reports", "profit", "orders", "expenses", "deleteData", "suppliers", "closeCash",
 ];
 
 const emailFor = (username: string, code: string) => `${username}@${code.toLowerCase()}.sseddume.app`;

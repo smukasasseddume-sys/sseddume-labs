@@ -83,7 +83,6 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
   }
 
   Future<void> _drawer() async {
-    await _c?.save();
     setState(() => _busy = true);
     final e = await ReceiptPrinter.openDrawer();
     if (!mounted) return;
@@ -220,75 +219,16 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
                         _save();
                       },
                     ),
-                    const SizedBox(height: 8),
-                    const Text('Cash drawer', style: TextStyle(fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 4),
-                    Text(
-                      'The drawer plugs into the receipt printer and opens when the printer sends it a pulse. '
-                      'It opens the moment the sale is saved (it does not wait for the receipt).',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 8),
-                    SegmentedButton<String>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 'off', label: Text('Never')),
-                        ButtonSegment(value: 'cash', label: Text('Cash sales')),
-                        ButtonSegment(value: 'all', label: Text('Every sale')),
-                      ],
-                      selected: {c.drawerMode},
-                      onSelectionChanged: (s) {
-                        c.drawerMode = s.first;
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Open the cash drawer after each receipt'),
+                      subtitle: const Text('Thermal (direct) only'),
+                      value: c.drawer,
+                      onChanged: (v) {
+                        c.drawer = v;
                         _save();
                       },
                     ),
-                    if (c.drawer && ReceiptPrinter.modeFor(c.mode, c.printer) != 'raw')
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          'The drawer needs the printer in thermal (direct) mode. Set "Print method" above to Thermal.',
-                          style: TextStyle(color: Theme.of(context).colorScheme.error),
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    Row(children: [
-                      const Expanded(child: Text('Drawer is wired to')),
-                      SegmentedButton<int>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: 0, label: Text('Pin 2')),
-                          ButtonSegment(value: 1, label: Text('Pin 5')),
-                        ],
-                        selected: {c.drawerPin},
-                        onSelectionChanged: (s) {
-                          c.drawerPin = s.first;
-                          _save();
-                        },
-                      ),
-                    ]),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        'If "Open cash drawer now" does nothing, try Pin 5, then a longer pulse. '
-                        'Also check that the drawer cable is in the printer\'s DK / drawer socket (not the phone socket).',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(child: Text('Pulse length: ${c.drawerPulseMs} ms')),
-                      Expanded(
-                        flex: 2,
-                        child: Slider(
-                          min: 50,
-                          max: 400,
-                          divisions: 7,
-                          value: c.drawerPulseMs.clamp(50, 400).toDouble(),
-                          onChanged: (v) => setState(() => c.drawerPulseMs = v.round()),
-                          onChangeEnd: (_) => _save(),
-                        ),
-                      ),
-                    ]),
                     const SizedBox(height: 12),
                     FilledButton.icon(
                       onPressed: (_busy || c.printer.isEmpty) ? null : _test,

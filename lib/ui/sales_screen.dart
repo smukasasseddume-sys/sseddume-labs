@@ -36,12 +36,7 @@ class _SalesScreenState extends State<SalesScreen> {
     if (mounted) setState(() => _rows = mine);
   }
 
-  Future<void> _void(String saleId, {bool fiscalDone = false}) async {
-    if (fiscalDone) {
-      // URA already has this sale: voiding it here does not undo it there.
-      final ok = await confirmDialog(context, context.tr('void'), body: context.tr('void_fiscal_warn'));
-      if (!ok || !mounted) return;
-    }
+  Future<void> _void(String saleId) async {
     final reason = await askText(context, context.tr('void_reason'), label: context.tr('reason'));
     if (reason == null || reason.isEmpty || !mounted) return;
     try {
@@ -49,21 +44,6 @@ class _SalesScreenState extends State<SalesScreen> {
     } catch (e) {
       if (mounted) toast(context, errMsg(context, e));
     }
-  }
-
-  /// " · URA ok" / " · URA waiting" / " · URA refused" / " · credit note needed" for fiscal sales.
-  String _fiscalTag(Map<String, Object?> s) {
-    switch (s['efris_state']) {
-      case 'done':
-        return ' · URA ✓';
-      case 'pending':
-        return ' · ${context.tr('fiscal_tag_pending')}';
-      case 'failed':
-        return ' · ${context.tr('fiscal_tag_failed')}';
-      case 'credit_todo':
-        return ' · ${context.tr('fiscal_tag_credit')}';
-    }
-    return '';
   }
 
   @override
@@ -84,14 +64,14 @@ class _SalesScreenState extends State<SalesScreen> {
                   title: Text(fmtMoney(s['total'] as int),
                       style: TextStyle(decoration: voided ? TextDecoration.lineThrough : null)),
                   subtitle: Text(
-                      '${fmtDateTime(s['created_at'] as int)} · ${s['cashier'] ?? ''}${s['customer'] == null ? '' : ' · ${s['customer']}'}${_fiscalTag(s)}'),
+                      '${fmtDateTime(s['created_at'] as int)} · ${s['cashier'] ?? ''}${s['customer'] == null ? '' : ' · ${s['customer']}'}'),
                   trailing: voided
                       ? Text(t('voided'), style: const TextStyle(color: kDebt))
                       : (me.has(Perm.voidSale)
                           ? IconButton(
                               icon: const Icon(Icons.undo),
                               tooltip: t('void'),
-                              onPressed: () => _void(s['id'] as String, fiscalDone: s['efris_state'] == 'done'),
+                              onPressed: () => _void(s['id'] as String),
                             )
                           : null),
                 );
