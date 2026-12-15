@@ -111,6 +111,28 @@ jobs:
         run: |
           flutter analyze lib --no-fatal-infos --no-fatal-warnings 2>&1 | tee build.log
 
+      - name: Make Gradle downloads more patient
+        run: |
+          # Maven Central and the Gradle plugin portal sometimes refuse a shared GitHub server
+          # ("too many requests") or send a broken file. These settings make Gradle wait and try again.
+          mkdir -p ~/.gradle
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          systemProp.org.gradle.internal.http.connectionTimeout=60000
+          systemProp.org.gradle.internal.http.socketTimeout=120000
+          systemProp.org.gradle.internal.repository.max.retries=6
+          systemProp.org.gradle.internal.repository.initial.backoff=2000
+          EOF
+
+      - name: Remember Gradle downloads between builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'tool/patch_android.py') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Build release APK
         shell: bash
         env:
@@ -124,12 +146,27 @@ jobs:
           URL="${URL%/}"
           KEY="$(clean "$SUPABASE_ANON_KEY")"
           echo "Supabase URL length: ${#URL}, key length: ${#KEY}"
-          flutter build apk --release --no-shrink --build-number ${{ github.run_number }} \
-            --dart-define=SUPABASE_URL="$URL" \
-            --dart-define=SUPABASE_ANON_KEY="$KEY" 2>&1 | tee -a build.log
-          # (shell: bash stops here if flutter failed, so the real error is shown below)
-          if [ ! -f build/app/outputs/flutter-apk/app-release.apk ]; then
-            echo "::error::The build finished but made no APK. See the log above."
+          built=0
+          for attempt in 1 2 3 4; do
+            echo "=== Build attempt $attempt of 4 ===" | tee -a build.log
+            if flutter build apk --release --no-shrink --build-number ${{ github.run_number }} \
+                --dart-define=SUPABASE_URL="$URL" \
+                --dart-define=SUPABASE_ANON_KEY="$KEY" 2>&1 | tee -a build.log; then
+              built=1
+              break
+            fi
+            # Retry only when it looks like a download problem; a real code error would just fail again.
+            tail -n 150 build.log > /tmp/last_attempt.log
+            if ! grep -q -E "Could not (resolve|find|parse|GET|get resource)|status code|Connection (reset|timed out)|Read timed out|Premature end|Unable to (load|tunnel)|SSLHandshake|UnknownHost" /tmp/last_attempt.log; then
+              echo "This does not look like a download problem, so it will not be retried."
+              break
+            fi
+            echo "Download problem. Waiting, then trying again..."
+            if [ -x android/gradlew ]; then (cd android && ./gradlew --stop) >/dev/null 2>&1 || true; fi
+            sleep $((attempt * 30))
+          done
+          if [ "$built" -ne 1 ] || [ ! -f build/app/outputs/flutter-apk/app-release.apk ]; then
+            echo "::error::The APK build failed. See the log above."
             exit 1
           fi
 
@@ -137,9 +174,9 @@ jobs:
         if: failure()
         run: |
           echo "=============== ERROR SUMMARY: send a screenshot of this step ==============="
-          grep -n -E "error •|\.dart:[0-9]+:[0-9]+: Error|^Error|error:|What went wrong|Execution failed|Could not|A problem occurred|^e: " build.log 2>/dev/null | head -60 || true
+          grep -n -E "Build attempt|error •|\.dart:[0-9]+:[0-9]+: Error|^Error|error:|What went wrong|Execution failed|Could not|A problem occurred|Caused by|status code|^e: " build.log 2>/dev/null | head -120 || true
           echo "--------------- context ---------------"
-          grep -n -A14 "What went wrong" build.log | head -50 || true
+          grep -n -A14 "What went wrong" build.log | tail -n 60 || true
           echo "--------------- last lines of the build ---------------"
           tail -n 40 build.log 2>/dev/null || true
 
