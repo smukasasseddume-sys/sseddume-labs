@@ -1,8 +1,11 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import '../core/util.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
 import 'common.dart';
+import 'drawer_actions.dart';
 
 /// End-of-shift cash count. Expected cash = starting cash + cash received - cash paid out
 /// since the last close (or since midnight). The difference is recorded so shortages are visible.
@@ -106,7 +109,17 @@ class _CashCloseScreenState extends State<CashCloseScreen> {
     final s = _s;
     final counted = int.tryParse(_counted.text);
     return Scaffold(
-      appBar: AppBar(title: Text(t('close_cash'))),
+      appBar: AppBar(
+        title: Text(t('close_cash')),
+        actions: [
+          if (Platform.isWindows)
+            IconButton(
+              tooltip: t('open_drawer'),
+              icon: const Icon(Icons.point_of_sale),
+              onPressed: () => openDrawerNoSale(context, reason: 'cash count'),
+            ),
+        ],
+      ),
       body: s == null
           ? const Center(child: CircularProgressIndicator())
           : ListView(padding: const EdgeInsets.all(12), children: [

@@ -4,6 +4,7 @@ import '../data/models.dart';
 import '../data/repo.dart';
 import 'common.dart';
 import 'scan_page.dart';
+import 'variants_screen.dart';
 
 class ProductForm extends StatefulWidget {
   final Product? product;
@@ -21,15 +22,21 @@ class _ProductFormState extends State<ProductForm> {
   final _price = TextEditingController();
   final _per = TextEditingController(text: '1');
   final _reorder = TextEditingController();
-  final _unitCost = TextEditingController();
-  bool _service = false;
   late final TextEditingController _code;
   bool _saving = false;
   String _base = 'g';
   List<ProductUnit> _custom = [];
   int _perIdx = 0;
   bool _loading = true;
+  String _taxCat = '01';
+  String _kind = 'good'; // good | service
+  final _efrisCat = TextEditingController();
+  final _efrisUnit = TextEditingController();
   bool _unitFree = true; // the unit can change only while the product has no real stock history
+  final _vSizes = TextEditingController();
+  final _vStyles = TextEditingController();
+  final _vColors = TextEditingController();
+  final _vPrice = TextEditingController();
 
   List<ProductUnit> get _all {
     final l = [ProductUnit(_base, 1), ..._custom];
@@ -51,8 +58,13 @@ class _ProductFormState extends State<ProductForm> {
     _price.dispose();
     _per.dispose();
     _reorder.dispose();
-    _unitCost.dispose();
     _code.dispose();
+    _efrisCat.dispose();
+    _efrisUnit.dispose();
+    _vSizes.dispose();
+    _vStyles.dispose();
+    _vColors.dispose();
+    _vPrice.dispose();
     super.dispose();
   }
 
@@ -77,8 +89,10 @@ class _ProductFormState extends State<ProductForm> {
       _price.text = '${p.price}';
       _base = p.baseUnit;
       _reorder.text = p.reorderLevel == 0 ? '' : '${p.reorderLevel}';
-      _service = p.isService;
-      _unitCost.text = p.unitCost == 0 ? '' : '${p.unitCost}';
+      _taxCat = p.taxCat;
+      _kind = p.kind;
+      _efrisCat.text = p.efrisCat ?? '';
+      _efrisUnit.text = p.efrisUnit ?? '';
       _custom = await Repo.customUnits(p.id);
       _unitFree = await Repo.canChangeBaseUnit(p.id);
       final all = _all;
@@ -92,48 +106,34 @@ class _ProductFormState extends State<ProductForm> {
     if (mounted) setState(() => _loading = false);
   }
 
-  String _unitLabel(Tr t, String u) {
-    final s = t('u_$u');
+  String _unitLabel(String u) {
+    final s = context.tr('u_$u');
     return s == 'u_$u' ? u : s;
   }
 
-  /// The units shown as buttons; the one in use is always there, the rest are under "More units".
-  List<String> get _shownUnits {
-    final l = _service ? ['session', 'night', 'hour', 'day', 'pc'] : ['g', 'ml', 'pc', 'bottle', 'tin', 'packet', 'sachet'];
-    if (!l.contains(_base)) l.add(_base);
-    return l;
-  }
-
-  Future<void> _pickUnit() async {
-    final other = TextEditingController();
-    final picked = await showModalBottomSheet<String>(
+  /// "Other...": any name for the smallest unit (a crate, a jerrycan, a roll...).
+  Future<void> _otherUnit() async {
+    final c = TextEditingController();
+    final ok = await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SingleChildScrollView(
-        padding: sheetPadding(ctx),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(ctx.tr('more_units'), style: Theme.of(ctx).textTheme.titleLarge),
-          const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 4, children: [
-            for (final u in ['g', 'ml', 'pc', ...kCountUnits])
-              ActionChip(label: Text(_unitLabel(ctx.tr, u)), onPressed: () => Navigator.pop(ctx, u)),
-          ]),
-          const SizedBox(height: 16),
-          TextField(
-            controller: other,
-            decoration: deco(ctx.tr('other_unit'), hint: 'debe, heap, bundle'),
-            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          ),
-          const SizedBox(height: 10),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, other.text.trim()),
-            child: Padding(padding: const EdgeInsets.all(12), child: Text(ctx.tr('ok'))),
-          ),
-        ]),
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('other_unit')),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          maxLength: 12,
+          decoration: deco(ctx.tr('unit_name'), hint: 'jerrycan, roll, pair'),
+          onSubmitted: (_) => Navigator.pop(ctx, true),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.tr('cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.tr('ok'))),
+        ],
       ),
     );
-    other.dispose();
-    if (picked != null && picked.isNotEmpty && mounted) setState(() => _seed(picked.toLowerCase()));
+    final n = cleanUnit(c.text);
+    c.dispose();
+    if (ok == true && n.isNotEmpty && mounted) setState(() => _seed(n));
   }
 
   Future<void> _addUnit() async {
@@ -209,17 +209,33 @@ class _ProductFormState extends State<ProductForm> {
         baseUnit: _base,
         price: price,
         priceQty: priceQty,
-        reorder: _service ? 0 : (int.tryParse(_reorder.text) ?? 0),
-        isService: _service,
-        unitCost: int.tryParse(_unitCost.text) ?? 0,
+        reorder: _kind == 'service' ? 0 : (int.tryParse(_reorder.text) ?? 0),
         units: _custom,
         factoryCode: isNew && factory.isNotEmpty ? factory : null,
+        kind: _kind,
+        taxCat: _taxCat,
+        efrisCat: _efrisCat.text,
+        efrisUnit: _efrisUnit.text,
         by: context.me,
       );
+      // Sizes / styles / colours typed in the form: make every combination.
+      final sizes = splitVariantList(_vSizes.text);
+      final styles = splitVariantList(_vStyles.text);
+      final colors = splitVariantList(_vColors.text);
+      if (_kind != 'service' && variantCombos(sizes, styles, colors) > 0) {
+        await Repo.addVariants(
+          productId: pid,
+          sizes: sizes,
+          styles: styles,
+          colors: colors,
+          price: int.tryParse(_vPrice.text),
+          by: context.me,
+        );
+      }
       if (isNew && factory.isEmpty && mounted) {
-        // No code on the item: offer a QR label for it.
+        // No code on the item: offer a QR label for it (for each size / colour when it has them).
         final yes = await confirmDialog(context, context.tr('queue_labels'), body: context.tr('label_after_save'));
-        if (yes) await Repo.queueLabels(pid, 1);
+        if (yes) await Repo.queueProductLabels(pid, 1);
       }
       if (mounted) Navigator.pop(context, pid);
     } catch (e) {
@@ -252,33 +268,44 @@ class _ProductFormState extends State<ProductForm> {
             ),
           ),
         ],
-        const SizedBox(height: 8),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(t('is_service')),
-          subtitle: Text(t('service_hint')),
-          value: _service,
-          onChanged: (isNew || _unitFree)
-              ? (v) => setState(() {
-                    _service = v;
-                    if (v && isNew && (_base == 'g' || _base == 'ml')) _seed('session');
+        const SizedBox(height: 16),
+        SegmentedButton<String>(
+          showSelectedIcon: false,
+          segments: [
+            ButtonSegment(value: 'good', label: Text(t('kind_good')), icon: const Icon(Icons.inventory_2_outlined)),
+            ButtonSegment(value: 'service', label: Text(t('kind_service')), icon: const Icon(Icons.handyman_outlined)),
+          ],
+          selected: {_kind},
+          onSelectionChanged: (isNew || _unitFree)
+              ? (s) => setState(() {
+                    _kind = s.first;
+                    _seed(_kind == 'service' ? 'job' : 'pc');
                   })
               : null,
         ),
-        const SizedBox(height: 8),
+        if (_kind == 'service')
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(t('service_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          ),
+        const SizedBox(height: 16),
         Text(t('base_unit')),
         const SizedBox(height: 6),
         Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final u in _shownUnits)
+          for (final u in [
+            ...(_kind == 'service' ? kServiceUnits : kBaseUnits),
+            // a unit typed with "Other..." (or an older product's own) stays visible and selected
+            if (!(_kind == 'service' ? kServiceUnits : kBaseUnits).contains(_base)) _base,
+          ])
             ChoiceChip(
-              label: Text(_unitLabel(t, u)),
+              label: Text(_unitLabel(u)),
               selected: _base == u,
               onSelected: (isNew || _unitFree) ? (_) => setState(() => _seed(u)) : null,
             ),
           ActionChip(
-            avatar: const Icon(Icons.more_horiz, size: 18),
-            label: Text(t('more_units')),
-            onPressed: (isNew || _unitFree) ? _pickUnit : null,
+            avatar: const Icon(Icons.edit, size: 18),
+            label: Text(t('other_unit')),
+            onPressed: (isNew || _unitFree) ? _otherUnit : null,
           ),
         ]),
         if (!isNew && !_unitFree)
@@ -325,18 +352,89 @@ class _ProductFormState extends State<ProductForm> {
             ),
         ]),
         const SizedBox(height: 16),
-        if (_service)
+        if (_kind != 'service')
+        TextField(
+          controller: _reorder,
+          keyboardType: TextInputType.number,
+          decoration: deco(t('reorder_level', {'u': _base}), suffix: _base),
+        ),
+        if (_kind != 'service') ...[
+          const SizedBox(height: 20),
+          Text(t('variants'), style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(t('var_form_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          if (!isNew && widget.product!.hasVariants)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.palette_outlined),
+                label: Text('${t('variants')} (${widget.product!.variantCount})'),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => VariantsScreen(product: widget.product!)),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
           TextField(
-            controller: _unitCost,
-            keyboardType: TextInputType.number,
-            decoration: deco(t('service_cost', {'u': _base}), suffix: 'UGX'),
-          )
-        else
-          TextField(
-            controller: _reorder,
-            keyboardType: TextInputType.number,
-            decoration: deco(t('reorder_level', {'u': _base}), suffix: _base),
+            controller: _vSizes,
+            decoration: deco(t('var_sizes'), hint: t('var_sizes_hint')),
+            onChanged: (_) => setState(() {}),
           ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _vStyles,
+            decoration: deco(t('var_styles'), hint: t('var_styles_hint')),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _vColors,
+            decoration: deco(t('var_colors'), hint: t('var_colors_hint')),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          moneyField(_vPrice, t('var_price')),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(t('var_price_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          ),
+          if (variantCombos(splitVariantList(_vSizes.text), splitVariantList(_vStyles.text), splitVariantList(_vColors.text)) > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                t('var_will_make', {
+                  'n':
+                      '${variantCombos(splitVariantList(_vSizes.text), splitVariantList(_vStyles.text), splitVariantList(_vColors.text))}'
+                }),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+        ],
+        if (context.app.efrisOn) ...[
+          const SizedBox(height: 20),
+          Text(t('ura_section'), style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            for (final c in const ['01', '02', '03'])
+              ChoiceChip(
+                label: Text(t('tax_$c')),
+                selected: _taxCat == c,
+                onSelected: (_) => setState(() => _taxCat = c),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _efrisCat,
+            keyboardType: TextInputType.number,
+            decoration: deco(t('ura_category'), hint: t('ura_blank_default')),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _efrisUnit,
+            decoration: deco(t('ura_unit'), hint: t('ura_blank_default')),
+          ),
+        ],
         const SizedBox(height: 24),
         FilledButton(
           onPressed: _save,

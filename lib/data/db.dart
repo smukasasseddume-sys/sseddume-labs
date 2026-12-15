@@ -9,7 +9,7 @@ import '../cloud/sync_tables.dart';
 /// phone in place without losing data.
 class AppDb {
   static Database? _db;
-  static const int _latest = 7;
+  static const int _latest = 9;
 
   static Future<Database> get() async {
     if (_db != null) return _db!;
@@ -126,15 +126,70 @@ class AppDb {
       'ALTER TABLE special_orders ADD COLUMN delivered_at INTEGER',
       "UPDATE special_orders SET delivered_at = updated_at WHERE status='delivered'",
     ],
-    // v7: services (never in stock) and discounts on sales.
+    // v7: URA EFRIS fiscal receipts. Products get a tax category (01 standard 18%, 02 zero-rated, 03 exempt)
+    //     and URA's commodity category / measure unit. Sales remember their fiscal state and what URA returned.
+    //     The shared-settings triggers are rebuilt so the new shared setting (efris_on) reaches every phone.
     7: [
-      'ALTER TABLE products ADD COLUMN is_service INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE products ADD COLUMN unit_cost INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE sales ADD COLUMN discount INTEGER NOT NULL DEFAULT 0',
-      'ALTER TABLE sales ADD COLUMN discount_note TEXT',
-      'ALTER TABLE sale_items ADD COLUMN discount INTEGER NOT NULL DEFAULT 0',
+      "ALTER TABLE products ADD COLUMN tax_cat TEXT NOT NULL DEFAULT '01'",
+      'ALTER TABLE products ADD COLUMN efris_cat TEXT',
+      'ALTER TABLE products ADD COLUMN efris_unit TEXT',
+      'ALTER TABLE products ADD COLUMN efris_reg INTEGER',
+      'ALTER TABLE sales ADD COLUMN efris_state TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_dev TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_fdn TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_code TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_qr TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_id TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_err TEXT',
+      'ALTER TABLE sales ADD COLUMN efris_at INTEGER',
+      'ALTER TABLE sales ADD COLUMN efris_tries INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE sales ADD COLUMN buyer_tin TEXT',
+      'ALTER TABLE sales ADD COLUMN buyer_name TEXT',
+      'CREATE INDEX ix_sales_efris ON sales(efris_state)',
+      ..._settingsTriggers(replace: true),
+    ],
+    // v8: services (no stock) and discounts. sale_items.list_total is the price BEFORE any discount
+    //     (line_total stays what was charged, so reports and profit are already net of discounts).
+    8: [
+      "ALTER TABLE products ADD COLUMN kind TEXT NOT NULL DEFAULT 'good'",
+      'ALTER TABLE sale_items ADD COLUMN list_total INTEGER',
+    ],
+    // v9: variants (sizes, styles, colours: clothes, shoes...). A product can have many variants; each one has its own
+    //     stock (stock_moves.variant_id), its own scan code (product_codes.variant_id), an optional own price, and
+    //     sale_items remember which variant was sold. The label queue now holds one row per product AND variant.
+    //     Products without variants are untouched: every new column stays empty for them.
+    9: [
+      '''CREATE TABLE product_variants(
+        id TEXT PRIMARY KEY, product_id TEXT NOT NULL, size TEXT, style TEXT, color TEXT,
+        label TEXT NOT NULL, code TEXT NOT NULL, price INTEGER, active INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)''',
+      'CREATE INDEX ix_variants_product ON product_variants(product_id)',
+      'ALTER TABLE stock_moves ADD COLUMN variant_id TEXT',
+      'ALTER TABLE sale_items ADD COLUMN variant_id TEXT',
+      'ALTER TABLE product_codes ADD COLUMN variant_id TEXT',
+      'CREATE INDEX ix_moves_variant ON stock_moves(variant_id)',
+      'CREATE TABLE label_queue_v9(product_id TEXT NOT NULL, variant_id TEXT NOT NULL DEFAULT \'\', copies INTEGER NOT NULL, PRIMARY KEY (product_id, variant_id))',
+      "INSERT INTO label_queue_v9(product_id, variant_id, copies) SELECT product_id, '', copies FROM label_queue",
+      'DROP TABLE label_queue',
+      'ALTER TABLE label_queue_v9 RENAME TO label_queue',
+      ..._tableTriggers('product_variants', 'id'),
     ],
   };
+
+  /// Tables that were added after migration 5. Migration 5 must not make triggers for them (they do not exist yet
+  /// when it runs on a new phone); the migration that creates the table makes its own triggers.
+  static const Set<String> _laterTables = {'product_variants'};
+
+  /// The three triggers that copy changes of one shared table into the sync outbox.
+  static List<String> _tableTriggers(String t, String k) {
+    const ms = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+    const cond = "EXISTS (SELECT 1 FROM settings WHERE k='cloud_shop') AND NOT EXISTS (SELECT 1 FROM settings WHERE k='sync_applying')";
+    return [
+      "CREATE TRIGGER trg_${t}_i AFTER INSERT ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', NEW.$k, 'u', $ms); END",
+      "CREATE TRIGGER trg_${t}_u AFTER UPDATE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', NEW.$k, 'u', $ms); END",
+      "CREATE TRIGGER trg_${t}_d AFTER DELETE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', OLD.$k, 'd', $ms); END",
+    ];
+  }
 
   static List<String> _syncMigration() {
     const ms = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
@@ -144,13 +199,26 @@ class AppDb {
       'CREATE TABLE sync_outbox(tbl TEXT NOT NULL, row_id TEXT NOT NULL, op TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY (tbl, row_id))',
     ];
     kSyncTables.forEach((t, k) {
+      if (_laterTables.contains(t)) return; // made by the migration that creates the table
       out.add("CREATE TRIGGER trg_${t}_i AFTER INSERT ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', NEW.$k, 'u', $ms); END");
       out.add("CREATE TRIGGER trg_${t}_u AFTER UPDATE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', NEW.$k, 'u', $ms); END");
       out.add("CREATE TRIGGER trg_${t}_d AFTER DELETE ON $t WHEN $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('$t', OLD.$k, 'd', $ms); END");
     });
-    final keys = kSyncedSettings.map((e) => "'$e'").join(',');
-    out.add("CREATE TRIGGER trg_settings_i AFTER INSERT ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END");
-    out.add("CREATE TRIGGER trg_settings_u AFTER UPDATE ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END");
+    out.addAll(_settingsTriggers());
     return out;
+  }
+
+  /// Triggers that copy changes of the shared settings into the sync outbox.
+  /// [replace] drops the old ones first (used when the list of shared settings grows).
+  static List<String> _settingsTriggers({bool replace = false}) {
+    const ms = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+    const cond = "EXISTS (SELECT 1 FROM settings WHERE k='cloud_shop') AND NOT EXISTS (SELECT 1 FROM settings WHERE k='sync_applying')";
+    final keys = kSyncedSettings.map((e) => "'$e'").join(',');
+    return [
+      if (replace) 'DROP TRIGGER IF EXISTS trg_settings_i',
+      if (replace) 'DROP TRIGGER IF EXISTS trg_settings_u',
+      "CREATE TRIGGER trg_settings_i AFTER INSERT ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END",
+      "CREATE TRIGGER trg_settings_u AFTER UPDATE ON settings WHEN NEW.k IN ($keys) AND $cond BEGIN INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('settings', NEW.k, 'u', $ms); END",
+    ];
   }
 }

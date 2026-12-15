@@ -20,6 +20,8 @@ class AppState extends ChangeNotifier {
   String themeMode = 'system'; // system | light | dark | black | contrast
   int openingFloat = 0;
   bool blockOversell = false;
+  bool efrisOn = false; // fiscal receipts with URA EFRIS (shared by every phone of the shop)
+  String efrisTin = '';
   String themeColor = 'green';
   AppUser? user;
 
@@ -33,6 +35,8 @@ class AppState extends ChangeNotifier {
     themeColor = await Repo.getSetting('theme_color') ?? 'green';
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? 0;
     blockOversell = (await Repo.getSetting('block_oversell')) == '1';
+    efrisOn = (await Repo.getSetting('efris_on')) == '1';
+    efrisTin = await Repo.getSetting('efris_tin') ?? '';
     rounding = int.tryParse(await Repo.getSetting('rounding') ?? '') ?? 50;
     needsSetup = !(await Repo.hasOwner());
     cloudLinked = (await Repo.getSetting('cloud_shop')) != null;
@@ -51,12 +55,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Owner switched EFRIS on or off (kept in a shared setting so every phone follows).
+  Future<void> setEfris({required bool on, String? tin}) async {
+    efrisOn = on;
+    await Repo.setSetting('efris_on', on ? '1' : '0');
+    if (tin != null) {
+      efrisTin = tin;
+      await Repo.setSetting('efris_tin', tin);
+    }
+    notifyListeners();
+  }
+
   /// Shared settings or people changed on another phone.
   Future<void> reloadShared() async {
     shopName = await Repo.getSetting('shop_name') ?? shopName;
     rounding = int.tryParse(await Repo.getSetting('rounding') ?? '') ?? rounding;
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? openingFloat;
     blockOversell = (await Repo.getSetting('block_oversell')) == '1';
+    efrisOn = (await Repo.getSetting('efris_on')) == '1';
     final u = user;
     if (u != null) {
       final fresh = await Repo.userById(u.id);

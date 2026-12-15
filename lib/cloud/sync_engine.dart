@@ -6,6 +6,7 @@ import '../data/repo.dart';
 import '../data/sync_repo.dart';
 import 'cloud_auth.dart';
 import 'cloud_config.dart';
+import 'efris.dart';
 
 class SyncStatus {
   /// off | idle | syncing | offline | auth | error
@@ -58,7 +59,10 @@ class Sync {
     DataBus.i.removeListener(_onLocalChange);
     DataBus.i.addListener(_onLocalChange);
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) => syncNow());
+    _timer = Timer.periodic(const Duration(seconds: 45), (_) {
+      syncNow();
+      Efris.sendPending(); // fiscal receipts that could not reach URA earlier
+    });
     await _subscribe();
     await syncNow();
   }

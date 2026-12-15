@@ -9,6 +9,7 @@ import 'labels_screen.dart';
 import 'product_form.dart';
 import 'scan_page.dart';
 import 'suppliers_screen.dart';
+import 'variants_screen.dart';
 
 class ProductsScreen extends StatefulWidget {
   /// 0 all, 1 no label yet, 2 low stock, 3 expiring
@@ -92,28 +93,22 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Future<void> _printNow(Product p) async {
-    final c = await askLabelOptions(context, copies: 12);
+    final c = await askLabelOptions(context, copies: p.hasVariants ? 1 : 12);
     if (c == null || !mounted) return;
-    await outputLabels(context, [LabelEntry(p, c.copies)], qr: c.qr, showPrice: c.showPrice, share: c.share);
+    // a product with sizes / colours prints this many labels of EACH variant
+    final entries = await Repo.labelEntriesFor(p, c.copies);
+    if (!mounted) return;
+    await outputLabels(context, entries, qr: c.qr, showPrice: c.showPrice, share: c.share);
   }
 
   Future<void> _queue(Product p) async {
     final n = await askNumber(context, context.tr('labels_copies'), initial: 1);
     if (n == null || n <= 0 || !mounted) return;
-    await Repo.queueLabels(p.id, n);
+    await Repo.queueProductLabels(p.id, n);
     if (mounted) toast(context, context.tr('added_to_queue'));
   }
 
-  Future<void> _count(Product p) async {
-    final units = await Repo.unitsFor(p);
-    if (!mounted) return;
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => _CountSheet(product: p, units: units),
-    );
-    if (ok == true && mounted) toast(context, context.tr('saved'));
-  }
+  Future<void> _count(Product p) => showCountStock(context, p);
 
   Future<void> _link(Product p) async {
     String? code;
@@ -159,14 +154,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
             Text(p.name, style: Theme.of(ctx).textTheme.titleLarge),
             Text(p.priceLabel),
             const SizedBox(height: 8),
-            if (p.isService) ...[
-              Text(t('service_tag'), style: const TextStyle(fontWeight: FontWeight.w700, color: kGreen)),
-              if (me.has(Perm.viewCost) && p.unitCost > 0)
-                Text('${t('order_cost')}: ${fmtMoney(p.unitCost)} / ${p.baseUnit}'),
-            ] else ...[
+            if (p.isService)
+              Text(t('service'), style: const TextStyle(fontWeight: FontWeight.w700))
+            else ...[
               Text('${t('stock')}: ${fmtQty(p.stock, p.baseUnit)}',
                   style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : kGreen)),
               if (me.has(Perm.viewCost)) Text('${t('stock_value')}: ${fmtMoney(p.stockValue)}'),
+              if (p.hasVariants) Text(t('var_count', {'n': '${p.variantCount}'})),
             ],
             const SizedBox(height: 12),
             Center(child: Text(p.code, style: TextStyle(color: Theme.of(ctx).hintColor))),
@@ -216,6 +210,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   },
                 ),
               ],
+              if (!p.isService && (p.hasVariants || me.has(Perm.editProducts)))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.palette_outlined),
+                  label: Text(t('variants')),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => VariantsScreen(product: p)));
+                  },
+                ),
               if (me.has(Perm.editProducts))
                 OutlinedButton.icon(
                   icon: const Icon(Icons.edit),
@@ -347,7 +350,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       title: Text(p.name),
                       isThreeLine: exp != null,
                       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(p.priceLabel),
+                        Text(p.hasVariants
+                            ? '${p.priceLabel} · ${t('var_count', {'n': '${p.variantCount}'})}'
+                            : p.priceLabel),
                         if (exp != null)
                           Text(
                             expired ? t('expired_tag') : t('expires_on', {'d': fmtDate(exp)}),
@@ -357,7 +362,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                       ]),
                       trailing: Text(
-                        p.isService ? t('service_tag') : fmtQty(p.stock, p.baseUnit),
+                        p.isService ? t('service') : fmtQty(p.stock, p.baseUnit),
                         style: TextStyle(fontWeight: FontWeight.w700, color: p.low ? kDebt : null),
                       ),
                       onTap: () => _openSheet(p),
@@ -371,20 +376,39 @@ class _ProductsScreenState extends State<ProductsScreen> {
 }
 
 /// Bottom sheet to receive stock: quantity, cost, optional supplier / expiry, and QR labels for the new stock.
-Future<bool> showStockIn(BuildContext context, Product p) async {
+Future<bool> showStockIn(BuildContext context, Product p, {String? focusVariantId}) async {
   if (p.isService) {
     toast(context, context.tr('service_no_stock'));
     return false;
   }
   final units = await Repo.unitsFor(p);
+  // a product with sizes / colours takes stock one variant at a time
+  final variants = p.hasVariants ? await Repo.variants(p.id) : <ProductVariant>[];
   if (!context.mounted) return false;
   final ok = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
-    builder: (_) => StockInSheet(product: p, units: units),
+    builder: (_) => StockInSheet(product: p, units: units, variants: variants, focusVariantId: focusVariantId),
   );
   if (ok == true && context.mounted) toast(context, context.tr('stock_added', {'n': p.name}));
   return ok == true;
+}
+
+/// Count the shelf and write the difference: one box for a plain product, one per variant for a product with
+/// sizes / colours.
+Future<void> showCountStock(BuildContext context, Product p) async {
+  final units = await Repo.unitsFor(p);
+  final variants = p.hasVariants ? await Repo.variants(p.id) : <ProductVariant>[];
+  final unassigned = p.hasVariants ? await Repo.unassignedStock(p.id) : 0;
+  if (!context.mounted) return;
+  final ok = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => p.hasVariants
+        ? VariantCountSheet(product: p, variants: variants, unassigned: unassigned)
+        : _CountSheet(product: p, units: units),
+  );
+  if (ok == true && context.mounted) toast(context, context.tr('saved'));
 }
 
 /// "Scan to add stock": scan an item, enter what arrived, then scan the next one.
@@ -407,10 +431,10 @@ Future<void> scanToStock(BuildContext context) async {
     );
     final code = scanned;
     if (code == null || !context.mounted) return; // scanner closed without a scan
-    final p = await Repo.productByCode(code);
+    final hit = await Repo.lookupCode(code);
     if (!context.mounted) return;
-    if (p != null) {
-      await showStockIn(context, p);
+    if (hit != null) {
+      await showStockIn(context, hit.product, focusVariantId: hit.variant?.id);
       continue;
     }
     final choice = await showDialog<String>(
@@ -515,7 +539,19 @@ class _PickProductState extends State<_PickProduct> {
 class StockInSheet extends StatefulWidget {
   final Product product;
   final List<ProductUnit> units;
-  const StockInSheet({super.key, required this.product, required this.units});
+
+  /// The product's sizes / styles / colours (empty for an ordinary product): a box for each, to enter what arrived.
+  final List<ProductVariant> variants;
+
+  /// The variant whose box gets the cursor (when the stock-in was started from that variant's label).
+  final String? focusVariantId;
+  const StockInSheet({
+    super.key,
+    required this.product,
+    required this.units,
+    this.variants = const [],
+    this.focusVariantId,
+  });
   @override
   State<StockInSheet> createState() => _StockInSheetState();
 }
@@ -530,7 +566,16 @@ class _StockInSheetState extends State<StockInSheet> {
   Supplier? _sup;
   String _method = 'cash';
   DateTime? _expiry;
-  late bool _queue = widget.product.labeledAt == null;
+  late bool _queue = widget.variants.isNotEmpty || widget.product.labeledAt == null;
+  late final Map<String, TextEditingController> _vq = {
+    for (final v in widget.variants) v.id: TextEditingController(),
+  };
+
+  bool get _byVariant => widget.variants.isNotEmpty;
+  int _variantQty(String id) => int.tryParse(_vq[id]?.text.trim() ?? '') ?? 0;
+
+  /// Pieces received: the typed amount, or the sum of the variant boxes.
+  int get _received => _byVariant ? widget.variants.fold<int>(0, (s, v) => s + _variantQty(v.id)) : _qty;
 
   int get _costVal => int.tryParse(_cost.text) ?? 0;
   int get _paidVal => int.tryParse(_paid.text) ?? 0;
@@ -544,6 +589,9 @@ class _StockInSheetState extends State<StockInSheet> {
     _note.dispose();
     _paid.dispose();
     _labels.dispose();
+    for (final c in _vq.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -558,13 +606,41 @@ class _StockInSheetState extends State<StockInSheet> {
     if (d != null) setState(() => _expiry = d);
   }
 
+  Widget _variantRow(ProductVariant v) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(v.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+              Text('${context.tr('stock')}: ${fmtQty(v.stock, widget.product.baseUnit)}',
+                  style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+            ]),
+          ),
+          SizedBox(
+            width: 100,
+            child: TextField(
+              controller: _vq[v.id],
+              autofocus: v.id == widget.focusVariantId,
+              keyboardType: TextInputType.number,
+              decoration: deco(context.tr('var_received')),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ]),
+      );
+
   Future<void> _save() async {
     if (_saving) return;
     _saving = true;
     try {
+      final vq = <String, int>{
+        for (final v in widget.variants)
+          if (_variantQty(v.id) > 0) v.id: _variantQty(v.id),
+      };
       await Repo.stockIn(
         productId: widget.product.id,
-        qty: _qty,
+        qty: _byVariant ? 0 : _qty,
+        variantQtys: _byVariant ? vq : null,
         totalCost: _costVal,
         note: _note.text.trim().isEmpty ? null : _note.text.trim(),
         supplierId: _sup?.id,
@@ -574,8 +650,15 @@ class _StockInSheetState extends State<StockInSheet> {
         by: context.me,
       );
       if (_queue) {
-        final n = int.tryParse(_labels.text) ?? _defaultLabels;
-        if (n > 0) await Repo.queueLabels(widget.product.id, n);
+        if (_byVariant) {
+          // one sticker for each piece that arrived, for each size / colour
+          for (final e in vq.entries) {
+            await Repo.queueLabels(widget.product.id, e.value.clamp(1, 600).toInt(), variantId: e.key);
+          }
+        } else {
+          final n = int.tryParse(_labels.text) ?? _defaultLabels;
+          if (n > 0) await Repo.queueLabels(widget.product.id, n);
+        }
       }
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -593,12 +676,21 @@ class _StockInSheetState extends State<StockInSheet> {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('${t('stock_in')}: ${widget.product.name}', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
-        QtyInput(
-          units: widget.units,
-          initialUnit: widget.units.length - 1,
-          onChanged: (q) => setState(() => _qty = q),
-        ),
-        if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
+        if (_byVariant) ...[
+          Text(t('var_stock_in_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
+          const SizedBox(height: 8),
+          for (final v in widget.variants) _variantRow(v),
+          if (_received > 0)
+            Text('${t('total')}: ${fmtQty(_received, widget.product.baseUnit)}',
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+        ] else ...[
+          QtyInput(
+            units: widget.units,
+            initialUnit: widget.units.length - 1,
+            onChanged: (q) => setState(() => _qty = q),
+          ),
+          if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
+        ],
         const SizedBox(height: 12),
         moneyField(_cost, t('cost_total'), onChanged: (_) => setState(() {})),
         const SizedBox(height: 12),
@@ -613,7 +705,7 @@ class _StockInSheetState extends State<StockInSheet> {
                 : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _sup = null)),
             onTap: () async {
               final s = await pickSupplier(context);
-              if (s != null && mounted) setState(() => _sup = s);
+              if (s != null) setState(() => _sup = s);
             },
           ),
           if (_sup != null) ...[
@@ -657,7 +749,7 @@ class _StockInSheetState extends State<StockInSheet> {
             onChanged: (v) => setState(() => _queue = v ?? false),
             title: Text(t('queue_labels')),
           ),
-          if (_queue)
+          if (_queue && !_byVariant)
             TextField(
               controller: _labels,
               keyboardType: TextInputType.number,
@@ -668,7 +760,7 @@ class _StockInSheetState extends State<StockInSheet> {
         SizedBox(
           width: double.infinity,
           child: FilledButton(
-            onPressed: (_qty > 0 && _paidVal <= _costVal) ? _save : null,
+            onPressed: (_received > 0 && _paidVal <= _costVal) ? _save : null,
             child: Padding(padding: const EdgeInsets.all(12), child: Text(t('save'))),
           ),
         ),
@@ -821,7 +913,10 @@ class _StockHistoryScreenState extends State<StockHistoryScreen> {
                 return ListTile(
                   dense: true,
                   leading: Icon(q >= 0 ? Icons.south_west : Icons.north_east, color: q >= 0 ? kGreen : kDebt),
-                  title: Text('${t('mv_$kind')}: ${q >= 0 ? '+' : ''}${fmtQty(q, p.baseUnit)}', style: style),
+                  title: Text(
+                      '${(r['variant_label'] as String?) == null ? '' : '${r['variant_label']} · '}'
+                      '${t('mv_$kind')}: ${q >= 0 ? '+' : ''}${fmtQty(q, p.baseUnit)}',
+                      style: style),
                   subtitle: Text(
                       '${fmtDateTime(r['created_at'] as int)} · ${r['who'] ?? ''}${note == null ? '' : ' · $note'}'
                       '${replaced ? ' · ${t('entry_replaced')}' : ''}'),

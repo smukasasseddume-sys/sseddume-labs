@@ -135,7 +135,7 @@ class _OrderFormState extends State<OrderForm> {
 
   Future<void> _pick() async {
     final c = await pickCustomer(context);
-    if (c != null && mounted) {
+    if (c != null) {
       setState(() {
         _name.text = c.name;
         _phone.text = c.phone ?? '';

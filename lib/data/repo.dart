@@ -2,15 +2,16 @@ import 'package:sqflite/sqflite.dart';
 import '../core/util.dart';
 import 'db.dart';
 import 'models.dart';
+import 'sync_repo.dart';
 
 class Summary {
   int sales = 0, count = 0, profit = 0, credit = 0, debtCollected = 0, expenses = 0;
 
+  /// Total of discounts given on the period's sales (already taken off [sales]).
+  int discounts = 0;
+
   /// Special orders delivered in the period: their profit is already inside [profit].
   int orderProfit = 0, orderCount = 0, orderNoCost = 0;
-
-  /// Money given away as discounts in the period (the sales figure is already after the discount).
-  int discounts = 0;
   final Map<String, int> byMethod = {};
   final Map<String, int> debtByMethod = {};
   final Map<String, int> orderByMethod = {};
@@ -226,18 +227,22 @@ class Repo {
   static const String _prodSelect = '''
     SELECT p.*,
       COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock,
-      COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value
+      COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value,
+      COALESCE((SELECT COUNT(*) FROM product_variants x WHERE x.product_id=p.id AND x.active=1),0) AS variant_count
     FROM products p''';
 
-  static Future<List<Product>> products({String q = ''}) async {
+  /// [goodsOnly]: leave out services (for screens about stock, which services do not have).
+  static Future<List<Product>> products({String q = '', bool goodsOnly = false}) async {
     final db = await AppDb.get();
     final text = q.trim();
+    final g = goodsOnly ? " AND p.kind <> 'service'" : '';
     final rows = text.isEmpty
-        ? await db.rawQuery('$_prodSelect WHERE p.active=1 ORDER BY p.name COLLATE NOCASE')
+        ? await db.rawQuery('$_prodSelect WHERE p.active=1$g ORDER BY p.name COLLATE NOCASE')
         : await db.rawQuery(
-            '$_prodSelect WHERE p.active=1 AND (p.name LIKE ? OR p.code LIKE ? OR p.category LIKE ?) '
+            '$_prodSelect WHERE p.active=1$g AND (p.name LIKE ? OR p.code LIKE ? OR p.category LIKE ? '
+            'OR p.id IN (SELECT product_id FROM product_variants WHERE active=1 AND (label LIKE ? OR code LIKE ?))) '
             'ORDER BY p.name COLLATE NOCASE',
-            ['%$text%', '%$text%', '%$text%']);
+            ['%$text%', '%$text%', '%$text%', '%$text%', '%$text%']);
     return rows.map(Product.fromRow).toList();
   }
 
@@ -247,6 +252,28 @@ class Repo {
         '$_prodSelect WHERE p.active=1 AND p.id IN (SELECT product_id FROM product_codes WHERE code=?)',
         [code.trim()]);
     return rows.isEmpty ? null : Product.fromRow(rows.first);
+  }
+
+  static Future<Product?> productById(String id) async {
+    final db = await AppDb.get();
+    final rows = await db.rawQuery('$_prodSelect WHERE p.id=?', [id]);
+    return rows.isEmpty ? null : Product.fromRow(rows.first);
+  }
+
+  /// Like [productByCode], but also tells which variant (size / colour) the code belongs to.
+  static Future<CodeHit?> lookupCode(String code) async {
+    final db = await AppDb.get();
+    final links = await db.query('product_codes', where: 'code=?', whereArgs: [code.trim()]);
+    if (links.isEmpty) return null;
+    final pid = links.first['product_id'] as String;
+    final vid = links.first['variant_id'] as String?;
+    final rows = await db.rawQuery('$_prodSelect WHERE p.active=1 AND p.id=?', [pid]);
+    if (rows.isEmpty) return null;
+    final p = Product.fromRow(rows.first);
+    if (vid == null) return CodeHit(p, null);
+    final vr = await db.rawQuery('$_varSelect WHERE v.id=? AND v.active=1', [vid]);
+    if (vr.isEmpty) return null;
+    return CodeHit(p, ProductVariant.fromRow(vr.first));
   }
 
   static Future<List<ProductUnit>> customUnits(String productId) async {
@@ -282,13 +309,17 @@ class Repo {
     required int reorder,
     required List<ProductUnit> units,
     String? factoryCode,
-    bool isService = false,
-    int unitCost = 0,
+    String taxCat = '01',
+    String? efrisCat,
+    String? efrisUnit,
+    String kind = 'good',
     required AppUser by,
   }) async {
     final db = await AppDb.get();
     final now = nowMs();
     final isNew = id == null;
+    final cat = (efrisCat ?? '').trim();
+    final unit = (efrisUnit ?? '').trim();
     final fc = (factoryCode ?? '').trim();
     final String pid = id ?? newId();
     await db.transaction((txn) async {
@@ -302,10 +333,12 @@ class Repo {
           'code': code,
           'price': price,
           'price_qty': priceQty,
-          'reorder_level': isService ? 0 : reorder,
-          'is_service': isService ? 1 : 0,
-          'unit_cost': isService ? unitCost : 0,
+          'reorder_level': kind == 'service' ? 0 : reorder,
           'active': 1,
+          'kind': kind,
+          'tax_cat': taxCat,
+          'efris_cat': cat.isEmpty ? null : cat,
+          'efris_unit': unit.isEmpty ? null : unit,
           'labeled_at': fc.isEmpty ? null : now,
           'created_at': now,
           'updated_at': now,
@@ -318,21 +351,31 @@ class Repo {
           await txn.insert('product_codes', {'code': fc, 'product_id': pid});
         }
       } else {
-        final cur = (await txn.query('products', columns: ['base_unit', 'is_service'], where: 'id=?', whereArgs: [pid])).first;
+        final cur = (await txn.query('products',
+                columns: ['base_unit', 'name', 'tax_cat', 'efris_cat', 'efris_unit', 'kind'], where: 'id=?', whereArgs: [pid]))
+            .first;
         final changeUnit = cur['base_unit'] != baseUnit;
-        final changeService = (cur['is_service'] == 1) != isService;
-        if ((changeUnit || changeService) && !await _hasNoRealHistory(txn, pid)) throw const AppError('unit_locked');
+        // URA must hear about a change of name, tax category, commodity category or measure unit.
+        final fiscalChange = cur['name'] != name ||
+            (cur['tax_cat'] ?? '01') != taxCat ||
+            (cur['efris_cat'] ?? '') != cat ||
+            (cur['efris_unit'] ?? '') != unit ||
+            (cur['kind'] ?? 'good') != kind;
+        if (changeUnit && !await _hasNoRealHistory(txn, pid)) throw const AppError('unit_locked');
         await txn.update(
             'products',
             {
               'name': name,
               'category': category,
               if (changeUnit) 'base_unit': baseUnit,
-              if (changeService) 'is_service': isService ? 1 : 0,
-              'unit_cost': isService ? unitCost : 0,
               'price': price,
               'price_qty': priceQty,
-              'reorder_level': isService ? 0 : reorder,
+              'reorder_level': kind == 'service' ? 0 : reorder,
+              'kind': kind,
+              'tax_cat': taxCat,
+              'efris_cat': cat.isEmpty ? null : cat,
+              'efris_unit': unit.isEmpty ? null : unit,
+              if (fiscalChange) 'efris_reg': null,
               'updated_at': now,
             },
             where: 'id=?',
@@ -357,14 +400,202 @@ class Repo {
     DataBus.i.bump();
   }
 
-  static Future<void> linkCode(String productId, String code, AppUser by) async {
+  static Future<void> linkCode(String productId, String code, AppUser by, {String? variantId}) async {
     final db = await AppDb.get();
     final c = code.trim();
     final r = await db.query('product_codes', where: 'code=?', whereArgs: [c]);
     if (r.isNotEmpty) throw const AppError('code_in_use');
-    await db.insert('product_codes', {'code': c, 'product_id': productId});
+    await db.insert('product_codes', {'code': c, 'product_id': productId, 'variant_id': variantId});
     await db.rawUpdate('UPDATE products SET labeled_at=COALESCE(labeled_at, ?) WHERE id=?', [nowMs(), productId]);
     await audit(db, by, 'code_link', c);
+    DataBus.i.bump();
+  }
+
+  // ---------------- variants (sizes, styles, colours) ----------------
+  static const String _varSelect = """
+    SELECT v.*,
+      COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.variant_id=v.id),0) AS stock,
+      COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.variant_id=v.id),0) AS stock_value
+    FROM product_variants v""";
+
+  /// The product's sizes / styles / colours, in the order they were made, each with its own stock.
+  static Future<List<ProductVariant>> variants(String productId) async {
+    final db = await AppDb.get();
+    final rows = await db.rawQuery('$_varSelect WHERE v.product_id=? AND v.active=1 ORDER BY v.rowid', [productId]);
+    return rows.map(ProductVariant.fromRow).toList();
+  }
+
+  /// Stock of a product that is in no variant (it was counted before the variants were added).
+  static Future<int> unassignedStock(String productId) async {
+    final db = await AppDb.get();
+    return Sqflite.firstIntValue(await db.rawQuery(
+            'SELECT COALESCE(SUM(qty),0) FROM stock_moves WHERE product_id=? AND variant_id IS NULL', [productId])) ??
+        0;
+  }
+
+  static List<String> _cleanList(List<String> l) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in l) {
+      final s = raw.trim();
+      if (s.isEmpty || !seen.add(s.toLowerCase())) continue;
+      out.add(s);
+    }
+    return out;
+  }
+
+  static String _vKey(Object? size, Object? style, Object? color) =>
+      [style, color, size].map((e) => '${e ?? ''}'.trim().toLowerCase()).join('|');
+
+  /// Makes every combination of the sizes, styles and colours given (any of the three may be left empty).
+  /// Combinations the product already has are skipped. Returns how many new variants were made.
+  static Future<int> addVariants({
+    required String productId,
+    List<String> sizes = const [],
+    List<String> styles = const [],
+    List<String> colors = const [],
+    int? price,
+    required AppUser by,
+  }) async {
+    final sz = _cleanList(sizes), st = _cleanList(styles), co = _cleanList(colors);
+    if (sz.isEmpty && st.isEmpty && co.isEmpty) return 0;
+    final db = await AppDb.get();
+    final now = nowMs();
+    var added = 0;
+    String name = '';
+    await db.transaction((txn) async {
+      final prod = await txn.query('products', columns: ['name', 'kind'], where: 'id=?', whereArgs: [productId]);
+      if (prod.isEmpty) throw const AppError('error');
+      if (prod.first['kind'] == 'service') throw const AppError('service_no_stock');
+      name = prod.first['name'] as String;
+      final have = await txn.query('product_variants', where: 'product_id=? AND active=1', whereArgs: [productId]);
+      final seen = {for (final r in have) _vKey(r['size'], r['style'], r['color'])};
+      for (final style in (st.isEmpty ? <String>[''] : st)) {
+        for (final color in (co.isEmpty ? <String>[''] : co)) {
+          for (final size in (sz.isEmpty ? <String>[''] : sz)) {
+            final key = _vKey(size, style, color);
+            if (!seen.add(key)) continue;
+            final code = await _freshCode(txn);
+            final id = newId();
+            await txn.insert('product_variants', {
+              'id': id,
+              'product_id': productId,
+              'size': size.isEmpty ? null : size,
+              'style': style.isEmpty ? null : style,
+              'color': color.isEmpty ? null : color,
+              'label': variantLabel(size, style, color),
+              'code': code,
+              'price': price,
+              'active': 1,
+              'created_at': now,
+              'updated_at': now,
+            });
+            await txn.insert('product_codes', {'code': code, 'product_id': productId, 'variant_id': id});
+            added++;
+          }
+        }
+      }
+      if (added > 0) await audit(txn, by, 'variant_add', '$name: $added');
+    });
+    DataBus.i.bump();
+    return added;
+  }
+
+  /// Changes the text and price of one variant (its stock and code stay).
+  static Future<void> updateVariant({
+    required String id,
+    String? size,
+    String? style,
+    String? color,
+    int? price,
+    required AppUser by,
+  }) async {
+    final db = await AppDb.get();
+    final label = variantLabel(size, style, color);
+    if (label.isEmpty) throw const AppError('fill_all');
+    await db.transaction((txn) async {
+      final cur = await txn.query('product_variants', where: 'id=?', whereArgs: [id]);
+      if (cur.isEmpty) return;
+      final pid = cur.first['product_id'] as String;
+      final others = await txn.query('product_variants',
+          where: 'product_id=? AND active=1 AND id<>?', whereArgs: [pid, id]);
+      final key = _vKey(size, style, color);
+      if (others.any((r) => _vKey(r['size'], r['style'], r['color']) == key)) {
+        throw const AppError('var_exists');
+      }
+      await txn.update(
+          'product_variants',
+          {
+            'size': (size ?? '').trim().isEmpty ? null : size!.trim(),
+            'style': (style ?? '').trim().isEmpty ? null : style!.trim(),
+            'color': (color ?? '').trim().isEmpty ? null : color!.trim(),
+            'label': label,
+            'price': price,
+            'updated_at': nowMs(),
+          },
+          where: 'id=?',
+          whereArgs: [id]);
+      await audit(txn, by, 'variant_edit', label);
+    });
+    DataBus.i.bump();
+  }
+
+  /// Hides a variant. Only allowed when none of it is in stock (its history stays for the reports).
+  static Future<void> removeVariant(String id, AppUser by) async {
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final cur = await txn.query('product_variants', where: 'id=?', whereArgs: [id]);
+      if (cur.isEmpty) return;
+      final have = Sqflite.firstIntValue(
+              await txn.rawQuery('SELECT COALESCE(SUM(qty),0) FROM stock_moves WHERE variant_id=?', [id])) ??
+          0;
+      if (have != 0) throw const AppError('var_has_stock');
+      await txn.update('product_variants', {'active': 0, 'updated_at': nowMs()}, where: 'id=?', whereArgs: [id]);
+      await audit(txn, by, 'variant_delete', '${cur.first['label']}');
+    });
+    DataBus.i.bump();
+  }
+
+  /// Staff counted the shelf variant by variant. [actual] maps a variant id to what is really there
+  /// (the key null = the stock that is in no variant yet). Only the differences are written, as adjustments.
+  static Future<void> setVariantCounts({
+    required Product p,
+    required Map<String?, int> actual,
+    String? reason,
+    required AppUser by,
+  }) async {
+    if (p.isService) throw const AppError('service_no_stock');
+    final db = await AppDb.get();
+    var changed = 0;
+    await db.transaction((txn) async {
+      for (final e in actual.entries) {
+        final vid = e.key;
+        final cur = (await txn.rawQuery(
+                vid == null
+                    ? 'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE product_id=? AND variant_id IS NULL'
+                    : 'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE variant_id=?',
+                [vid ?? p.id]))
+            .first;
+        final have = cur['q'] as int;
+        final haveValue = cur['v'] as int;
+        final delta = e.value - have;
+        if (delta == 0) continue;
+        final value = have > 0 ? ((haveValue * delta) / have).round() : 0;
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': p.id,
+          'variant_id': vid,
+          'kind': 'adjust',
+          'qty': delta,
+          'value': value,
+          'note': reason,
+          'user_id': by.id,
+          'created_at': nowMs(),
+        });
+        changed++;
+      }
+      if (changed > 0) await audit(txn, by, 'stock_adjust', '${p.name}: $changed variants');
+    });
     DataBus.i.bump();
   }
 
@@ -378,15 +609,32 @@ class Repo {
     DataBus.i.bump();
   }
 
+  /// The queue as label entries. A variant's entry is the product made into that variant (its own code, price and
+  /// name with the size / colour), so the label sheet prints it like any product.
   static Future<List<LabelEntry>> labelQueue() async {
     final db = await AppDb.get();
-    final rows = await db.rawQuery('''
-      SELECT p.*, q.copies AS copies,
+    final rows = await db.rawQuery("""
+      SELECT p.*, q.copies AS copies, q.variant_id AS qvid,
         COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock,
-        COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value
+        COALESCE((SELECT SUM(value) FROM stock_moves m WHERE m.product_id=p.id),0) AS stock_value,
+        COALESCE((SELECT COUNT(*) FROM product_variants x WHERE x.product_id=p.id AND x.active=1),0) AS variant_count
       FROM label_queue q JOIN products p ON p.id = q.product_id
-      WHERE p.active=1 ORDER BY p.name COLLATE NOCASE''');
-    return rows.map((r) => LabelEntry(Product.fromRow(r), r['copies'] as int)).toList();
+      LEFT JOIN product_variants qv ON qv.id = q.variant_id
+      WHERE p.active=1 ORDER BY p.name COLLATE NOCASE, qv.rowid""");
+    final out = <LabelEntry>[];
+    for (final r in rows) {
+      final p = Product.fromRow(r);
+      final copies = r['copies'] as int;
+      final vid = (r['qvid'] as String?) ?? '';
+      if (vid.isEmpty) {
+        out.add(LabelEntry(p, copies));
+        continue;
+      }
+      final vr = await db.rawQuery('$_varSelect WHERE v.id=? AND v.active=1', [vid]);
+      if (vr.isEmpty) continue; // that variant was removed
+      out.add(LabelEntry(p.withVariant(ProductVariant.fromRow(vr.first)), copies));
+    }
+    return out;
   }
 
   static Future<int> labelQueueCount() async {
@@ -396,24 +644,45 @@ class Repo {
         0;
   }
 
-  /// Adds [copies] to the product's place in the queue (max 600 per product).
-  static Future<void> queueLabels(String productId, int copies) async {
+  /// Adds [copies] to the place of a product (or of one of its variants) in the queue (max 600 each).
+  static Future<void> queueLabels(String productId, int copies, {String? variantId}) async {
     final db = await AppDb.get();
-    final cur = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT copies FROM label_queue WHERE product_id=?', [productId])) ??
+    final vid = variantId ?? '';
+    final cur = Sqflite.firstIntValue(await db.rawQuery(
+            'SELECT copies FROM label_queue WHERE product_id=? AND variant_id=?', [productId, vid])) ??
         0;
     final n = (cur + copies).clamp(1, 600).toInt();
-    await db.insert('label_queue', {'product_id': productId, 'copies': n},
+    await db.insert('label_queue', {'product_id': productId, 'variant_id': vid, 'copies': n},
         conflictAlgorithm: ConflictAlgorithm.replace);
     DataBus.i.bump();
   }
 
-  static Future<void> setQueueCopies(String productId, int copies) async {
-    final db = await AppDb.get();
-    if (copies <= 0) {
-      await db.delete('label_queue', where: 'product_id=?', whereArgs: [productId]);
+  /// [copies] labels for a product; a product with sizes / colours gets [copies] of EACH of its variants instead.
+  static Future<void> queueProductLabels(String productId, int copies) async {
+    final vs = await variants(productId);
+    if (vs.isEmpty) {
+      await queueLabels(productId, copies);
     } else {
-      await db.insert('label_queue', {'product_id': productId, 'copies': copies.clamp(1, 600).toInt()},
+      for (final v in vs) {
+        await queueLabels(productId, copies, variantId: v.id);
+      }
+    }
+  }
+
+  /// Label entries for printing now: the product, or each of its variants when it has any.
+  static Future<List<LabelEntry>> labelEntriesFor(Product p, int copies) async {
+    if (!p.hasVariants) return [LabelEntry(p, copies)];
+    final vs = await variants(p.id);
+    return [for (final v in vs) LabelEntry(p.withVariant(v), copies)];
+  }
+
+  static Future<void> setQueueCopies(String productId, int copies, {String? variantId}) async {
+    final db = await AppDb.get();
+    final vid = variantId ?? '';
+    if (copies <= 0) {
+      await db.delete('label_queue', where: 'product_id=? AND variant_id=?', whereArgs: [productId, vid]);
+    } else {
+      await db.insert('label_queue', {'product_id': productId, 'variant_id': vid, 'copies': copies.clamp(1, 600).toInt()},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
     DataBus.i.bump();
@@ -426,9 +695,12 @@ class Repo {
   }
 
   // ---------------- stock ----------------
+  /// Receives stock. For a product with sizes / colours pass [variantQtys] (variant id -> pieces received);
+  /// the cost is then shared between the variants in proportion to the pieces.
   static Future<void> stockIn({
     required String productId,
-    required int qty,
+    int qty = 0,
+    Map<String, int>? variantQtys,
     required int totalCost,
     String? note,
     String? supplierId,
@@ -438,23 +710,58 @@ class Repo {
     int? expiry,
     required AppUser by,
   }) async {
-    if (qty <= 0) throw const AppError('bad_qty');
+    final split = <String, int>{
+      for (final e in (variantQtys ?? const <String, int>{}).entries)
+        if (e.value > 0) e.key: e.value,
+    };
+    final received = split.isEmpty ? qty : split.values.fold<int>(0, (a, b) => a + b);
+    if (received <= 0) throw const AppError('bad_qty');
     if (paidNow > totalCost) throw const AppError('pay_too_much');
     final db = await AppDb.get();
     final now = nowMs();
     await db.transaction((txn) async {
-      await _refuseService(txn, productId);
-      await txn.insert('stock_moves', {
-        'id': newId(),
-        'product_id': productId,
-        'kind': 'in',
-        'qty': qty,
-        'value': totalCost,
-        'note': note,
-        'expiry': expiry,
-        'user_id': by.id,
-        'created_at': now,
-      });
+      final kind = await txn.query('products', columns: ['kind'], where: 'id=?', whereArgs: [productId]);
+      if (kind.isNotEmpty && kind.first['kind'] == 'service') throw const AppError('service_no_stock');
+      if (split.isEmpty) {
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': productId,
+          'kind': 'in',
+          'qty': qty,
+          'value': totalCost,
+          'note': note,
+          'expiry': expiry,
+          'user_id': by.id,
+          'created_at': now,
+        });
+      } else {
+        final ok = {
+          for (final r in await txn.query('product_variants',
+              columns: ['id'], where: 'product_id=? AND active=1', whereArgs: [productId]))
+            r['id'] as String,
+        };
+        if (split.keys.any((k) => !ok.contains(k))) throw const AppError('bad_qty');
+        var left = totalCost;
+        var n = 0;
+        for (final e in split.entries) {
+          n++;
+          // each variant takes its share of the cost; the last one takes what is left, so nothing is lost
+          final share = n == split.length ? left : (totalCost * e.value) ~/ received;
+          left -= share;
+          await txn.insert('stock_moves', {
+            'id': newId(),
+            'product_id': productId,
+            'variant_id': e.key,
+            'kind': 'in',
+            'qty': e.value,
+            'value': share,
+            'note': note,
+            'expiry': expiry,
+            'user_id': by.id,
+            'created_at': now,
+          });
+        }
+      }
       if (supplierId != null && totalCost > 0) {
         // The purchase adds to what we owe; whatever we pay today reduces it again.
         await txn.insert('supplier_ledger', {
@@ -492,12 +799,6 @@ class Repo {
   }
 
   /// Staff counted the shelf: record the difference as an adjustment (loss or gain).
-  /// Services have no stock: refuse stock-in and counts for them.
-  static Future<void> _refuseService(DatabaseExecutor ex, String pid) async {
-    final r = await ex.query('products', columns: ['is_service'], where: 'id=?', whereArgs: [pid]);
-    if (r.isNotEmpty && r.first['is_service'] == 1) throw const AppError('service_no_stock');
-  }
-
   static Future<void> setStockCount({
     required Product p,
     required int actual,
@@ -505,11 +806,18 @@ class Repo {
     required AppUser by,
   }) async {
     if (p.isService) throw const AppError('service_no_stock');
-    final delta = actual - p.stock;
-    if (delta == 0) return;
-    final value = p.stock > 0 ? ((p.stockValue * delta) / p.stock).round() : 0;
     final db = await AppDb.get();
     await db.transaction((txn) async {
+      // Work from the ledger as it is NOW: a sale made while the shelf was being counted must not be lost.
+      final cur = (await txn.rawQuery(
+              'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE product_id=?',
+              [p.id]))
+          .first;
+      final have = cur['q'] as int;
+      final haveValue = cur['v'] as int;
+      final delta = actual - have;
+      if (delta == 0) return;
+      final value = have > 0 ? ((haveValue * delta) / have).round() : 0;
       await txn.insert('stock_moves', {
         'id': newId(),
         'product_id': p.id,
@@ -574,6 +882,7 @@ class Repo {
       final done = await txn.query('stock_moves', where: "kind='in_void' AND ref_id=?", whereArgs: [moveId]);
       if (done.isNotEmpty) throw const AppError('entry_already_changed');
       final pid = m['product_id'] as String;
+      final vid = m['variant_id'] as String?;
       final oldQty = m['qty'] as int;
       final oldCost = m['value'] as int;
       final nq = newQty;
@@ -581,13 +890,18 @@ class Repo {
       if (nq != null && nq <= 0) throw const AppError('bad_qty');
 
       // The goods must still be there: you cannot cancel stock that was already sold.
-      final cur = (await txn.rawQuery('SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE product_id=?', [pid]))
+      final cur = (await txn.rawQuery(
+              vid == null
+                  ? 'SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE product_id=?'
+                  : 'SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE variant_id=?',
+              [vid ?? pid]))
           .first['q'] as int;
       if (cur - oldQty + (nq ?? 0) < 0) throw const AppError('cannot_cancel_sold');
 
       await txn.insert('stock_moves', {
         'id': newId(),
         'product_id': pid,
+        'variant_id': vid,
         'kind': 'in_void',
         'qty': -oldQty,
         'value': -oldCost,
@@ -604,6 +918,7 @@ class Repo {
         await txn.insert('stock_moves', {
           'id': newId(),
           'product_id': pid,
+          'variant_id': vid,
           'kind': 'in',
           'qty': nq,
           'value': cost,
@@ -648,18 +963,28 @@ class Repo {
     DataBus.i.bump();
   }
 
-  /// Weighted-average cost of [qty] units, taken from the stock ledger.
-  static Future<int> _costFor(DatabaseExecutor ex, String pid, int qty) async {
+  /// Weighted-average cost of [qty] units, taken from the stock ledger. A variant uses its own average;
+  /// a variant that has no cost of its own yet takes the product's average.
+  static Future<int> _costFor(DatabaseExecutor ex, String pid, int qty, [String? vid]) async {
+    if (vid != null) {
+      final own = await _avgCost(ex, 'variant_id', vid, qty);
+      if (own > 0) return own;
+    }
+    return _avgCost(ex, 'product_id', pid, qty);
+  }
+
+  /// [column] is 'product_id' or 'variant_id' (fixed names written in this file, never user input).
+  static Future<int> _avgCost(DatabaseExecutor ex, String column, String key, int qty) async {
     final r = (await ex.rawQuery(
-            'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE product_id=?',
-            [pid]))
+            'SELECT COALESCE(SUM(qty),0) AS q, COALESCE(SUM(value),0) AS v FROM stock_moves WHERE $column=?',
+            [key]))
         .first;
     final q = r['q'] as int;
     final v = r['v'] as int;
     if (q > 0 && v > 0) return (v * qty + q ~/ 2) ~/ q;
     final last = await ex.rawQuery(
-        "SELECT qty, value FROM stock_moves WHERE product_id=? AND kind='in' AND ${_notReplaced.replaceAll('%T%', 'stock_moves')} ORDER BY created_at DESC LIMIT 1",
-        [pid]);
+        "SELECT qty, value FROM stock_moves WHERE $column=? AND kind='in' AND ${_notReplaced.replaceAll('%T%', 'stock_moves')} ORDER BY created_at DESC LIMIT 1",
+        [key]);
     if (last.isNotEmpty) {
       final lq = last.first['qty'] as int;
       final lv = last.first['value'] as int;
@@ -674,31 +999,40 @@ class Repo {
     required List<PaymentInput> payments,
     String? customerId,
     int? dueAt,
-    int discount = 0,
     String? discountNote,
     required AppUser user,
   }) async {
     final db = await AppDb.get();
     final block = (await getSetting('block_oversell')) == '1';
-    final subtotal = lines.fold<int>(0, (s, l) => s + l.total);
-    if (discount < 0 || discount > subtotal) throw const AppError('bad_discount');
-    if (discount > 0 && !user.has(Perm.discount)) throw const AppError('discount_not_allowed');
-    final total = subtotal - discount;
+    final efrisOn = (await getSetting('efris_on')) == '1';
+    final device = efrisOn ? await SyncRepo.deviceId() : null;
+    final total = lines.fold<int>(0, (s, l) => s + l.total);
     final paid = payments.fold<int>(0, (s, p) => s + p.amount);
     if (paid > total) throw const AppError('pay_too_much');
     final credit = total - paid;
     if (credit > 0 && customerId == null) throw const AppError('need_customer');
 
     final saleId = await db.transaction<String>((txn) async {
+      // A product with sizes / colours is sold one variant at a time.
+      for (final l in lines) {
+        if (l.product.isService || l.product.variantId != null) continue;
+        final vc = Sqflite.firstIntValue(await txn.rawQuery(
+                'SELECT COUNT(*) FROM product_variants WHERE product_id=? AND active=1', [l.product.id])) ??
+            0;
+        if (vc > 0) throw const AppError('var_pick');
+      }
       if (block) {
-        final need = <String, int>{};
+        final need = <String, int>{}; // product id, or variant id when a variant is sold
         for (final l in lines) {
-          if (l.product.isService) continue; // services are never counted in stock
-          need[l.product.id] = (need[l.product.id] ?? 0) + l.qty;
+          if (l.product.isService) continue; // services have no stock
+          final k = l.product.variantId ?? l.product.id;
+          need[k] = (need[k] ?? 0) + l.qty;
         }
         for (final e in need.entries) {
+          final isVariant = lines.any((l) => l.product.variantId == e.key);
           final have = Sqflite.firstIntValue(await txn.rawQuery(
-                  'SELECT COALESCE(SUM(qty),0) FROM stock_moves WHERE product_id=?', [e.key])) ??
+                  'SELECT COALESCE(SUM(qty),0) FROM stock_moves WHERE ${isVariant ? 'variant_id' : 'product_id'}=?',
+                  [e.key])) ??
               0;
           if (e.value > have) throw const AppError('insufficient_stock');
         }
@@ -721,40 +1055,39 @@ class Repo {
         'user_id': user.id,
         'customer_id': customerId,
         'total': total,
-        'discount': discount,
-        'discount_note': discountNote,
         'status': 'done',
         'created_at': now,
+        // With EFRIS on, every sale is owed to URA. This phone sends it (see Efris.submit).
+        if (efrisOn) 'efris_state': 'pending',
+        if (efrisOn) 'efris_dev': device,
       });
-      // The discount is shared over the lines in proportion to their price, so profit by product stays right.
-      var left = discount;
-      for (var i = 0; i < lines.length; i++) {
-        final l = lines[i];
-        final share = i == lines.length - 1 ? left : (subtotal == 0 ? 0 : discount * l.total ~/ subtotal);
-        left -= share;
-        final svc = l.product.isService;
-        final cost = svc ? l.product.unitCost * l.qty : await _costFor(txn, l.product.id, l.qty);
+      var discountSum = 0;
+      for (final l in lines) {
+        final service = l.product.isService;
+        final cost = service ? 0 : await _costFor(txn, l.product.id, l.qty, l.product.variantId);
+        discountSum += l.discount;
         await txn.insert('sale_items', {
           'id': newId(),
           'sale_id': id,
           'product_id': l.product.id,
+          'variant_id': l.product.variantId,
           'qty': l.qty,
-          'line_total': l.total - share,
-          'discount': share,
+          'line_total': l.total,
+          'list_total': l.listTotal,
           'cost': cost,
         });
-        if (!svc) {
-          await txn.insert('stock_moves', {
-            'id': newId(),
-            'product_id': l.product.id,
-            'kind': 'sale',
-            'qty': -l.qty,
-            'value': -cost,
-            'ref_id': id,
-            'user_id': user.id,
-            'created_at': now,
-          });
-        }
+        if (service) continue; // a service leaves nothing to count
+        await txn.insert('stock_moves', {
+          'id': newId(),
+          'product_id': l.product.id,
+          'variant_id': l.product.variantId,
+          'kind': 'sale',
+          'qty': -l.qty,
+          'value': -cost,
+          'ref_id': id,
+          'user_id': user.id,
+          'created_at': now,
+        });
       }
       for (final p in payments.where((p) => p.amount > 0)) {
         await txn.insert('payments', {
@@ -779,6 +1112,11 @@ class Repo {
           'created_at': now,
         });
       }
+      // Every discount is written to the activity log, with who gave it and why.
+      if (discountSum > 0) {
+        final why = (discountNote ?? '').trim();
+        await audit(txn, user, 'discount', '$id: UGX $discountSum of ${total + discountSum}${why.isEmpty ? '' : ' ($why)'}');
+      }
       return id;
     });
     DataBus.i.bump();
@@ -790,13 +1128,24 @@ class Repo {
     await db.transaction((txn) async {
       final s = (await txn.query('sales', where: 'id=?', whereArgs: [saleId])).first;
       if (s['status'] != 'done') return;
-      await txn.update('sales', {'status': 'void'}, where: 'id=?', whereArgs: [saleId]);
+      // A sale URA already has needs a credit note (done on URA's side); one it never received just stops waiting.
+      final fiscal = s['efris_state'] as String?;
+      await txn.update(
+          'sales',
+          {
+            'status': 'void',
+            if (fiscal == 'done') 'efris_state': 'credit_todo',
+            if (fiscal == 'pending' || fiscal == 'failed') 'efris_state': null,
+          },
+          where: 'id=?',
+          whereArgs: [saleId]);
       final moves =
           await txn.query('stock_moves', where: "ref_id=? AND kind='sale'", whereArgs: [saleId]);
       for (final m in moves) {
         await txn.insert('stock_moves', {
           'id': newId(),
           'product_id': m['product_id'],
+          'variant_id': m['variant_id'],
           'kind': 'void',
           'qty': -(m['qty'] as int),
           'value': -(m['value'] as int),
@@ -826,8 +1175,11 @@ class Repo {
   static Future<Map<String, List<Map<String, Object?>>>> saleDetail(String saleId) async {
     final db = await AppDb.get();
     final items = await db.rawQuery('''
-      SELECT p.name AS name, p.base_unit AS base_unit, i.qty AS qty, i.line_total AS total, i.discount AS discount
-      FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id=?''', [saleId]);
+      SELECT p.name || CASE WHEN v.label IS NULL THEN '' ELSE ' (' || v.label || ')' END AS name,
+        p.base_unit AS base_unit, p.tax_cat AS tax_cat, i.qty AS qty, i.line_total AS total,
+        COALESCE(i.list_total, i.line_total) AS list_total
+      FROM sale_items i JOIN products p ON p.id = i.product_id
+      LEFT JOIN product_variants v ON v.id = i.variant_id WHERE i.sale_id=?''', [saleId]);
     final pays = await db.query('payments', where: 'sale_id=?', whereArgs: [saleId]);
     return {'items': items, 'pays': pays};
   }
@@ -835,8 +1187,9 @@ class Repo {
   static Future<List<Map<String, Object?>>> stockMoves(String productId, {int limit = 100}) async {
     final db = await AppDb.get();
     return db.rawQuery('''
-      SELECT m.*, u.display_name AS who FROM stock_moves m
+      SELECT m.*, u.display_name AS who, v.label AS variant_label FROM stock_moves m
       LEFT JOIN users u ON u.id = m.user_id
+      LEFT JOIN product_variants v ON v.id = m.variant_id
       WHERE m.product_id=? ORDER BY m.created_at DESC LIMIT ?''', [productId, limit]);
   }
 
@@ -940,15 +1293,16 @@ class Repo {
         .first;
     out.sales = a['t'] as int;
     out.count = a['c'] as int;
-    out.discounts = Sqflite.firstIntValue(await db.rawQuery(
-            "SELECT COALESCE(SUM(discount),0) FROM sales WHERE status='done' AND created_at>=? AND created_at<?",
-            [from, to])) ??
-        0;
     final pr = (await db.rawQuery(
             "SELECT COALESCE(SUM(i.line_total - i.cost),0) AS p FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
             [from, to]))
         .first;
     out.profit = pr['p'] as int;
+    final dc = (await db.rawQuery(
+            "SELECT COALESCE(SUM(COALESCE(i.list_total, i.line_total) - i.line_total),0) AS d FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE s.status='done' AND s.created_at>=? AND s.created_at<?",
+            [from, to]))
+        .first;
+    out.discounts = dc['d'] as int;
     final ord = (await db.rawQuery(
             "SELECT COALESCE(SUM(price - cost),0) AS p, COUNT(*) AS c, "
             "COALESCE(SUM(CASE WHEN cost=0 THEN 1 ELSE 0 END),0) AS z FROM special_orders "
@@ -1333,6 +1687,13 @@ class Repo {
     }
     out.sort((a, b) => a.expiry.compareTo(b.expiry));
     return out;
+  }
+
+  // ---------------- cash drawer ----------------
+  /// Every time the drawer is opened without a sale ("No sale") it is written to the audit log.
+  static Future<void> logDrawerOpen(AppUser by, String? note) async {
+    final db = await AppDb.get();
+    await audit(db, by, 'drawer_open', (note ?? '').trim().isEmpty ? null : note!.trim());
   }
 
   // ---------------- cash drawer shifts ----------------

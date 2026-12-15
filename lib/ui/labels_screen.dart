@@ -41,14 +41,14 @@ class _LabelQueueScreenState extends State<LabelQueueScreen> {
 
   Future<void> _addProducts() async {
     final p = await pickProduct(context);
-    if (p != null) await Repo.queueLabels(p.id, 1);
+    if (p != null) await Repo.queueProductLabels(p.id, 1);
   }
 
   Future<void> _addUnlabeled() async {
     final all = await Repo.products();
     final missing = all.where((p) => p.labeledAt == null).toList();
     for (final p in missing) {
-      await Repo.queueLabels(p.id, 1);
+      await Repo.queueProductLabels(p.id, 1);
     }
     if (mounted && missing.isNotEmpty) toast(context, context.tr('added_to_queue'));
   }
@@ -116,12 +116,12 @@ class _LabelQueueScreenState extends State<LabelQueueScreen> {
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                         IconButton(
                           icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: () => Repo.setQueueCopies(e.product.id, e.copies - 1),
+                          onPressed: () => Repo.setQueueCopies(e.product.id, e.copies - 1, variantId: e.product.variantId),
                         ),
                         Text('${e.copies}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                         IconButton(
                           icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () => Repo.setQueueCopies(e.product.id, e.copies + 1),
+                          onPressed: () => Repo.setQueueCopies(e.product.id, e.copies + 1, variantId: e.product.variantId),
                         ),
                       ]),
                     );

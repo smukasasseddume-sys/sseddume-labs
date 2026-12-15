@@ -56,26 +56,58 @@ String _dec(int q, int div) {
   return '$sign$whole.$f';
 }
 
-/// Smallest-unit words offered besides g, ml and pc. The last five are for services (a room night, an hour...).
-const List<String> kCountUnits = [
-  'bottle', 'tin', 'packet', 'sachet', 'tray', 'roll', 'bag', 'bunch', 'box', 'plate', 'cup', 'glass', 'tot',
-  'portion', 'night', 'hour', 'day', 'session', 'trip',
-];
+/// Units the shop can pick as a product's smallest unit. g and ml are measured (they show as kg / L when large);
+/// all the others are simply counted. Any other name can be typed too.
+const List<String> kBaseUnits = ['pc', 'g', 'ml', 'bottle', 'tin', 'sachet', 'packet', 'sack', 'bag', 'box', 'bunch'];
 
-/// Everything except weight (g) and volume (ml) is counted one by one.
-bool isCountUnit(String u) => u != 'g' && u != 'ml';
+/// Units that make sense for services.
+const List<String> kServiceUnits = ['job', 'hour', 'day', 'session'];
 
-/// "1 bottle", "12 bottles". Only the words we know get an s; a word the shop typed itself stays as typed.
-String _unitWord(int q, String u) {
-  if (q.abs() == 1 || (u != 'pc' && !kCountUnits.contains(u))) return u;
-  if (u.endsWith('x') || u.endsWith('s') || u.endsWith('ch') || u.endsWith('sh')) return '${u}es';
-  return '${u}s';
-}
+/// A unit that is counted (pieces, bottles, tins...) rather than weighed or poured.
+bool isCountUnit(String base) => base != 'g' && base != 'ml';
+
+const Map<String, String> _plurals = {
+  'bottle': 'bottles',
+  'tin': 'tins',
+  'sachet': 'sachets',
+  'packet': 'packets',
+  'sack': 'sacks',
+  'bag': 'bags',
+  'box': 'boxes',
+  'bunch': 'bunches',
+  'job': 'jobs',
+  'hour': 'hours',
+  'day': 'days',
+  'session': 'sessions',
+};
 
 String fmtQty(int q, String base) {
   if (base == 'g' && q.abs() >= 1000) return '${_dec(q, 1000)} kg';
   if (base == 'ml' && q.abs() >= 1000) return '${_dec(q, 1000)} L';
-  return '$q ${_unitWord(q, base)}';
+  if (q.abs() != 1 && _plurals.containsKey(base)) return '$q ${_plurals[base]}';
+  return '$q $base';
+}
+
+/// A cleaned-up unit name typed by the user: lower case, one word-ish, at most 12 characters.
+String cleanUnit(String raw) {
+  final s = raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  return s.length > 12 ? s.substring(0, 12).trim() : s;
+}
+
+/// Discount in UGX from an amount or a percentage of [full]; the price left to pay is rounded to [rounding].
+/// Never takes the price below 1 UGX.
+int discountFrom({required int full, int? amount, double? percent, required int rounding}) {
+  if (full <= 1) return 0;
+  var net = full;
+  if (amount != null) {
+    net = full - amount;
+  } else if (percent != null) {
+    net = full - ((full * percent) / 100).round();
+  }
+  net = roundTo(net, rounding);
+  if (net < 1) net = 1;
+  if (net > full) net = full;
+  return full - net;
 }
 
 /// Turn what the user typed ("1.5") in a unit worth [baseQty] base units (kg = 1000) into base units.
