@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../cloud/cloud_auth.dart';
 import '../cloud/sync_engine.dart';
 import '../core/util.dart';
 import 'auth_screens.dart';
 import 'common.dart';
+import 'pay_screen.dart';
 import 'installer_console.dart';
 
 /// First screen of a phone that has no shop yet (cloud builds only).
@@ -142,6 +144,16 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
         _made = _summary(r);
         _busy = false;
       });
+      if (CloudAuth.extraKeys.isNotEmpty) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Keys for the other shops'),
+            content: SelectableText(CloudAuth.extraKeys.join('\n')),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
@@ -172,6 +184,21 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
           child: Text(t('license_auto_hint'), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () {
+              final k = _lic.text.trim();
+              if (k.isEmpty) {
+                toast(context, t('pay_need_key'));
+                return;
+              }
+              openPayScreen(context, licenseKey: k);
+            },
+            icon: const Icon(Icons.payments),
+            label: Text(t('pay_for_license')),
+          ),
         ),
         const SizedBox(height: 8),
         Align(

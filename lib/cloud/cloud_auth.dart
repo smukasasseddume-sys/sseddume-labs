@@ -115,12 +115,16 @@ class CloudAuth {
     return (id: '${r['shop_id']}', code: '${r['shop_code']}');
   }
 
+  /// Keys for the 2nd, 3rd... shop when the plan named more than one.
+  static List<String> extraKeys = [];
+
   /// Makes a licence key from words like "1 owner 2 workers". Needs the installer password.
   static Future<({String key, int workers, int devices, String? expires})> issueLicense({
     required String installer,
     required String planText,
   }) async {
     final r = await _call({'action': 'issue_license', 'installer_password': installer, 'plan_text': planText});
+    extraKeys = [for (final k in (r['extra_keys'] as List? ?? const [])) '$k'];
     return (
       key: '${r['license_key']}',
       workers: (r['workers'] as num).toInt(),

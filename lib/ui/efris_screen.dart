@@ -252,6 +252,10 @@ class _EfrisScreenState extends State<EfrisScreen> {
         return 'URA refused';
       case 'credit_todo':
         return 'Voided: credit note needed';
+      case 'credit_wait':
+        return 'Credit note awaiting URA';
+      case 'credit_failed':
+        return 'URA rejected the credit note';
     }
     return '${q['efris_state']}';
   }

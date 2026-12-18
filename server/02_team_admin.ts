@@ -131,7 +131,7 @@ function countBefore(text: string, nouns: string): number | null {
   return m ? toNum(m[1]) : null;
 }
 
-function parsePlan(raw: string): { workers: number; devices: number; expiresAt: string | null } | string {
+function parsePlan(raw: string): { workers: number; devices: number; expiresAt: string | null; shops: number; lifetime: boolean } | string {
   const t = raw.toLowerCase().replace(/[,.;+&]/g, " ").replace(/\band\b/g, " ").replace(/\s+/g, " ").trim();
   if (!t) return "plan_unclear";
   const owners = countBefore(t, "owners?");
@@ -155,7 +155,11 @@ function parsePlan(raw: string): { workers: number; devices: number; expiresAt: 
     else when.setFullYear(when.getFullYear() + n);
     expiresAt = when.toISOString();
   }
-  return { workers, devices, expiresAt };
+  const shops = countBefore(t, "shops?|branch(?:es)?") ?? 1;
+  if (shops < 1 || shops > 10) return "plan_too_big";
+  const lifetime = /\b(lifetime|life time|forever)\b/.test(t);
+  if (lifetime) expiresAt = null;
+  return { workers, devices, expiresAt, shops, lifetime };
 }
 
 // Reads "1 year", "6 months", "2 weeks", "forever" -> a date counted from `base` (null date = no end date).
@@ -189,22 +193,30 @@ async function issueLicense(b: any, req: Request) {
   if (pwErr) return fail(pwErr);
   const plan = parsePlan(text);
   if (typeof plan === "string") return fail(plan);
-  for (let i = 0; i < 6; i++) {
-    const key = randomLicenseKey();
-    const { error } = await admin.from("licenses").insert({
-      license_key: key,
-      plan: "CUSTOM",
-      max_workers: plan.workers,
-      max_devices: plan.devices,
-      expires_at: plan.expiresAt,
-      note: ("Made in app: " + text).slice(0, 240),
-    });
-    if (!error) {
-      return reply({ ok: true, license_key: key, workers: plan.workers, devices: plan.devices, expires_at: plan.expiresAt });
+  // "pay first" / "unpaid" / "awaiting payment": the licence starts switched off and the client's first
+  // payment (see 05_pay.ts) switches it on and sets its end date. Needs 05_payments.sql to have been run.
+  const payFirst = !plan.lifetime && /\b(pay first|payment first|pay before|unpaid|awaiting payment)\b/i.test(text);
+  // No "lifetime" and no stated period: 3 free days, then the client pays.
+  const expiresAt = plan.lifetime || payFirst ? null : plan.expiresAt ?? new Date(Date.now() + 3 * 86400000).toISOString();
+  const keys: string[] = []; // one key per shop, each paid for by itself
+  for (let shop = 1; shop <= plan.shops; shop++) {
+    for (let i = 0; i < 6 && keys.length < shop; i++) {
+      const key = randomLicenseKey();
+      const { error } = await admin.from("licenses").insert({
+        license_key: key,
+        plan: "CUSTOM",
+        max_workers: plan.workers,
+        max_devices: plan.devices,
+        expires_at: expiresAt,
+        ...(payFirst ? { status: "SUSPENDED", awaiting_payment: true } : {}),
+        note: `Shop ${shop}/${plan.shops}. Made in app: ${text}`.slice(0, 240),
+      });
+      if (!error) keys.push(key);
+      else if (error.code !== "23505") break;
     }
-    if (error.code !== "23505") break; // only retry when the random key already exists
+    if (keys.length < shop) return fail("create_failed");
   }
-  return fail("create_failed");
+  return reply({ ok: true, license_key: keys[0], extra_keys: keys.slice(1), workers: plan.workers, devices: plan.devices, expires_at: expiresAt, awaiting_payment: payFirst });
 }
 
 // deno-lint-ignore no-explicit-any
@@ -367,7 +379,7 @@ async function installerAct(b: any, req: Request) {
     const plan = parsePlan(text);
     if (typeof plan === "string") return fail(plan);
     const upd: Record<string, unknown> = { plan: "CUSTOM", max_workers: plan.workers, max_devices: plan.devices };
-    if (plan.expiresAt) upd.expires_at = plan.expiresAt;
+    if (plan.expiresAt || plan.lifetime) upd.expires_at = plan.expiresAt;
     await admin.from("licenses").update(upd).eq("license_key", lk);
     return reply({ ok: true });
   }

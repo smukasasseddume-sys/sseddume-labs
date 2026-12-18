@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'common.dart';
 import 'cloud_screens.dart';
 import 'installer_console.dart';
+import 'pay_screen.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
@@ -189,6 +190,12 @@ class _LoginScreenState extends State<LoginScreen> {
                 if (done && context.mounted && widget.join) Navigator.of(context).popUntil((r) => r.isFirst);
               },
               child: Text(t('recover_owner')),
+            ),
+          if (app.cloudAvailable)
+            TextButton.icon(
+              onPressed: () => askKeyAndPay(context),
+              icon: const Icon(Icons.payments),
+              label: Text(t('pay_expired_link')),
             ),
           if (app.cloudAvailable) ...[
             const SizedBox(height: 16),

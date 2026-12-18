@@ -704,6 +704,103 @@ async function register(me: any, b: any) {
   }
 }
 
+// A full-cancellation credit note, built from the invoice exactly as URA holds it (T108).
+// deno-lint-ignore no-explicit-any
+function creditBody(cfg: any, inv: any, ref: string, note: string, now: string) {
+  const neg = (v: unknown) => (-Math.abs(Number(v))).toFixed(2);
+  // deno-lint-ignore no-explicit-any
+  const lines: any[] = [];
+  for (const g of inv.goodsDetails ?? []) {
+    if (String(g.discountFlag) === "0") { // a discount row: net it into the item above it
+      const p = lines[lines.length - 1];
+      p.total = Number(p.total) + Number(g.total);
+      p.tax = Number(p.tax) + Number(g.tax);
+    } else lines.push({ ...g });
+  }
+  const goodsDetails = lines.map((g) => ({
+    ...g,
+    qty: String(-Math.abs(Number(g.qty))),
+    unitPrice: (Math.abs(Number(g.total)) / Math.abs(Number(g.qty))).toFixed(4),
+    total: neg(g.total),
+    tax: neg(g.tax),
+    discountTotal: "",
+    discountTaxRate: "",
+    discountFlag: "2",
+  }));
+  // deno-lint-ignore no-explicit-any
+  const taxDetails = (inv.taxDetails ?? []).map((t: any) => ({
+    ...t, netAmount: neg(t.netAmount), taxAmount: neg(t.taxAmount), grossAmount: neg(t.grossAmount),
+  }));
+  const sum = inv.summary ?? {};
+  return {
+    oriInvoiceId: String(inv.basicInformation?.invoiceId ?? ""),
+    oriInvoiceNo: String(inv.basicInformation?.invoiceNo ?? ""),
+    reasonCode: "102", // cancellation of the purchase
+    reason: "",
+    applicationTime: now,
+    invoiceApplyCategoryCode: "101",
+    currency: "UGX",
+    contactName: "",
+    contactMobileNum: "",
+    contactEmail: "",
+    source: "103",
+    remarks: note.slice(0, 200) || "Sale voided",
+    sellersReferenceNo: ("CN" + ref).slice(0, 50),
+    goodsDetails,
+    taxDetails,
+    summary: {
+      netAmount: neg(sum.netAmount), taxAmount: neg(sum.taxAmount), grossAmount: neg(sum.grossAmount),
+      itemCount: String(goodsDetails.length), modeCode: "0", qrCode: "",
+    },
+    payWay: [{ paymentMode: inv.payWay?.[0]?.paymentMode ?? "102", paymentAmount: Math.abs(Number(sum.grossAmount)).toFixed(2), orderNumber: "a" }],
+    buyerDetails: inv.buyerDetails ?? {},
+    importServicesSeller: {},
+    basicInformation: {
+      operator: String(cfg.business_name || cfg.legal_name || "Owner"),
+      invoiceKind: cfg.invoice_kind, invoiceIndustryCode: cfg.industry_code, branchId: cfg.branch_id,
+    },
+  };
+}
+
+// First call applies for the credit note (T110); later calls ask whether URA approved it (T111).
+// deno-lint-ignore no-explicit-any
+async function credit(me: any, b: any) {
+  if (me.role !== "owner" && me.role !== "manager") return fail("not_allowed");
+  if (await licenceBlocked(me.shop_id)) return fail("license_blocked");
+  const cfg = await loadConfig(me.shop_id);
+  if (!cfg?.enabled) return fail("efris_off");
+  const ref = String(b.ref ?? ""), fdn = String(b.fdn ?? "");
+  if (!ref || !fdn) return fail("bad_input");
+  let iface = "T111";
+  try {
+    const { data: log } = await admin.from("efris_log").select("message")
+      .eq("shop_id", me.shop_id).eq("interface", "T110").eq("ref", ref).eq("ok", true)
+      .order("at", { ascending: false }).limit(1).maybeSingle();
+    let appRef = String(log?.message ?? "");
+    if (!appRef) {
+      iface = "T110";
+      const inv = await ura(cfg, "T108", { invoiceNo: fdn });
+      const out = await ura(cfg, "T110", creditBody(cfg, inv, ref, String(b.reason ?? ""), kampalaNow()));
+      appRef = String(out?.referenceNo ?? "");
+      if (!appRef) throw new UraError("no_ref", "URA gave no application reference.");
+      await logCall(me.shop_id, "T110", ref, true, "00", appRef);
+      return reply({ ok: true, state: "pending", reference: appRef });
+    }
+    const q = await ura(cfg, "T111", {
+      referenceNo: appRef, oriInvoiceNo: "", invoiceNo: "", combineKeywords: "", approveStatus: "",
+      queryType: "1", invoiceApplyCategoryCode: "101", startDate: "", endDate: "", pageNo: "1", pageSize: "10",
+    });
+    const rec = q?.records?.[0] ?? {};
+    const code = String(rec.approveStatus ?? "102");
+    const state = code === "101" ? "approved" : code === "103" || code === "104" ? "rejected" : "pending";
+    return reply({ ok: true, state, reference: appRef, credit_fdn: String(rec.invoiceNo ?? "") });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "failed";
+    await logCall(me.shop_id, iface, ref, false, e instanceof UraError ? e.code : "error", msg);
+    return fail("efris_rejected", msg);
+  }
+}
+
 // deno-lint-ignore no-explicit-any
 async function submit(me: any, b: any) {
   if (await licenceBlocked(me.shop_id)) return fail("license_blocked");
@@ -764,6 +861,7 @@ Deno.serve(async (req: Request) => {
     if (body.action === "save") return await save(me, body);
     if (body.action === "test") return await test(me);
     if (body.action === "register") return await register(me, body);
+    if (body.action === "credit") return await credit(me, body);
     if (body.action === "submit") return await submit(me, body);
     return fail("bad_input");
   } catch (_e) {

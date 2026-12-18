@@ -9,6 +9,7 @@ import 'orders_screen.dart';
 import 'products_screen.dart';
 import 'reports_screen.dart';
 import 'sell_screen.dart';
+import 'sub_gate.dart';
 
 class _Tab {
   final String key;
@@ -28,6 +29,11 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final me = context.watch<AppState>().user!;
+    return SubGate(isOwner: me.role == Role.owner, sellPage: const SellScreen(), child: _shell(context));
+  }
+
+  Widget _shell(BuildContext context) {
     final t = context.t;
     final me = context.watch<AppState>().user!;
     final tabs = <_Tab>[

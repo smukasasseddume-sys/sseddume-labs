@@ -96,9 +96,9 @@ class EfrisRepo {
       {required String fdn, required String code, String? qr, String? invoiceId}) async {
     final db = await AppDb.get();
     await db.rawUpdate('''
-      UPDATE sales SET efris_state='done', efris_fdn=?, efris_code=?, efris_qr=?, efris_id=?,
+      UPDATE sales SET efris_state=CASE WHEN status='void' THEN 'credit_todo' ELSE 'done' END, efris_fdn=?, efris_code=?, efris_qr=?, efris_id=?,
         efris_err=NULL, efris_at=?, efris_tries=efris_tries+1
-      WHERE id=? AND status='done' ''', [fdn, code, qr, invoiceId, nowMs(), saleId]);
+      WHERE id=?''', [fdn, code, qr, invoiceId, nowMs(), saleId]);
   }
 
   /// [permanent] = URA answered and said no (state failed). Otherwise the sale just keeps waiting.
@@ -128,12 +128,27 @@ class EfrisRepo {
     return r.map((e) => e['id'] as String).toList();
   }
 
+  /// Voided sales URA still has: a credit note to apply for, or waiting for approval.
+  static Future<List<Map<String, Object?>>> creditQueue() async {
+    final db = await AppDb.get();
+    return db.rawQuery('''
+      SELECT s.id, s.efris_fdn AS fdn,
+        (SELECT note FROM stock_moves m WHERE m.ref_id=s.id AND m.kind='void' LIMIT 1) AS reason
+      FROM sales s WHERE s.status='void' AND s.efris_state IN ('credit_todo','credit_wait')
+      ORDER BY s.created_at LIMIT 20''');
+  }
+
+  static Future<void> saveCredit(String saleId, String? state, String note) async {
+    final db = await AppDb.get();
+    await db.rawUpdate('UPDATE sales SET efris_state=COALESCE(?, efris_state), efris_err=? WHERE id=?', [state, note, saleId]);
+  }
+
   /// For the EFRIS screen: everything that is not finished yet, plus the count already done.
   static Future<List<Map<String, Object?>>> queue({int limit = 100}) async {
     final db = await AppDb.get();
     return db.rawQuery('''
       SELECT s.id, s.total, s.created_at, s.status, s.efris_state, s.efris_err, s.efris_tries, s.efris_fdn
-      FROM sales s WHERE s.efris_state IN ('pending','failed','credit_todo')
+      FROM sales s WHERE s.efris_state IN ('pending','failed','credit_todo','credit_wait','credit_failed')
       ORDER BY s.created_at DESC LIMIT ?''', [limit]);
   }
 

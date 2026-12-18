@@ -1,4 +1,67 @@
-# Sseddume Labs: setup guide (build 1.5)
+# Sseddume Labs: setup guide (build 1.8)
+
+## What is new in 1.9.1: pay to your MTN / Airtel number
+1. SQL Editor: run `server/06_momo.sql`.
+2. Deploy `server/06_momo_sms.ts` as a function named `momo-sms` (Verify JWT OFF) and redeploy `05_pay.ts`.
+3. Secrets: `MOMO_LISTENER_KEY` (long random text), `MOMO_MTN_NUMBER`, `MOMO_AIRTEL_NUMBER` (leave one empty if unused), `MOMO_NAME`.
+4. On the phone holding the SIM, install an SMS-to-URL forwarder app and POST every SMS (sender as `from`, message as `text`) to `https://YOUR-PROJECT-REF.supabase.co/functions/v1/momo-sms?k=MOMO_LISTENER_KEY`. Keep that phone on, charged and online.
+5. SMS that could not be read are ignored; read ones sit in the `momo_sms` table (used_ref empty = not yet claimed). Compare with your MoMo statement now and then.
+When Flutterwave is ready, set `cardEnabled = true` in `lib/cloud/pay_client.dart`.
+
+## What is new in 1.9: weekly plans, 3-day trial, DStv-style lock
+1. Supabase > SQL Editor: run `server/05_payments.sql` again.
+2. Edge Functions: paste and redeploy `server/02_team_admin.ts` (team-admin) and `server/05_pay.ts` (pay).
+3. Upload to GitHub, build, install over the old app.
+
+EFRIS: also redeploy `server/04_efris.ts`. Voided sales now apply for a URA credit note (T110) from the owner or manager phone, which URA must approve.
+
+Per shop, per week: up to 2 workers 5,000; up to 5 workers 10,000; each extra worker 2,000. Month = 4 weeks' price, year = 44 weeks' price.
+
+## What is new in 1.8: clients pay by MTN MoMo, Airtel Money or card, and the licence switches on by itself
+
+**How it works (nothing heavy inside the app)**
+1. The client taps **More > Subscription** (or **Pay for this licence** on the Create-shop screen, or **Licence ended? Pay to renew** on the login screen) and picks 1, 3, 6 or 12 months.
+2. The app asks your server for a payment link and opens it. The **payment provider's own page** shows the MTN / Airtel prompt. The app never sees a PIN or a secret key.
+3. When the money arrives the provider tells your server. The server **asks the provider again to be sure**, checks the amount, then adds the months to the licence. The app screen changes to "Active until ..." by itself.
+4. Paying early never wastes days: the months are added on top of what is left.
+
+**One-time setup (about 20 minutes)**
+1. **Supabase > SQL Editor:** run `server/05_payments.sql`.
+2. **Set your prices.** The numbers in the comments at the bottom of that file are EXAMPLES. Change them, then run the `insert into public.pay_prices ...` part in a new query. Until you do, clients see "Prices are not set".
+3. **Supabase > Edge Functions:** make a new function named exactly **pay**, paste `server/05_pay.ts`, deploy with **Verify JWT OFF**.
+4. **Supabase > Edge Functions > team-admin:** paste the new `server/02_team_admin.ts` and deploy (it adds "pay first" licences).
+5. **Flutterwave** (flutterwave.com, create a business account; start in **Test mode**):
+   - Settings > API keys: copy the **Secret key**.
+   - Settings > Webhooks: Webhook URL = `https://YOUR-PROJECT-REF.supabase.co/functions/v1/pay`. In **Secret hash** type a long random text you make up (and keep a copy).
+   - Make sure **Mobile money (Uganda)** and **Card** are switched on for your account.
+6. **Supabase > Edge Functions > Secrets:** add `FLW_SECRET_KEY` (the secret key), `FLW_SECRET_HASH` (the same text you typed as Secret hash). Optional: `PAY_REDIRECT_URL` = a page on your website to show after paying (default is your WhatsApp link).
+7. Upload everything to GitHub as usual, build, install version 1.8 on the phones.
+8. **Test with Flutterwave's test mode first**, then switch the secrets to your **live** key and the live webhook. Going live needs Flutterwave to approve your business.
+
+**New client who pays before they start ("pay first")**
+- In the installer console tap **New licence** and add the words **pay first**: `1 owner 2 workers, pay first`.
+- Give the client the licence key (and the installer password, as before). The licence starts switched off.
+- On Create-shop the client types the key, taps **Pay for this licence**, pays, goes back and taps Create. The months they paid for start from the payment.
+
+**Seeing who paid:** run the query in step 2 of the comments in `05_payments.sql`.
+
+**Safety rules built in**
+- The price is worked out on the server from your price list. A modified app cannot pay less.
+- A payment only counts after the server has asked the provider and the amount and currency match. A wrong amount is kept for you to check (note on the payment) and the licence is NOT extended.
+- The same payment can never add months twice.
+- If YOU suspended a licence on purpose, a payment is kept and months are added, but it is **not** switched back on. The payment note tells you.
+- A licence with no end date (like the LEGACY ones) cannot be paid for. The app says so.
+- Payment attempts are limited per phone address.
+
+**Be aware before going live**
+- Nothing here could be compiled or run against Flutterwave from here. It was written from Flutterwave's published v3 interface (hosted payment link, `verif-hash` webhook, verify by reference). The first test payment is the real test. If Flutterwave only gives your account v4 keys, only the two functions `createLink` and `verifyTx` in `05_pay.ts` need changing.
+- Texts are in English for now. Swahili and Luganda fall back to English until translated (keys start with `pay_`).
+- Fees: the provider takes its charge from each payment. Check Flutterwave's Uganda rates and set your prices with that in mind.
+- Refunds, receipts by email and a payment history screen inside the app are not built.
+
+---
+
+# Sseddume Labs: setup guide (earlier builds)
 
 ## What is new in 1.5
 

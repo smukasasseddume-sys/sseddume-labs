@@ -159,12 +159,41 @@ class Efris {
     return FiscalInfo(state: permanent ? 'failed' : 'pending', error: r.text);
   }
 
+  static DateTime? _creditAt;
+
+  /// Applies for URA credit notes for voided sales and follows them until URA decides.
+  static Future<void> sendCredits() async {
+    final now = DateTime.now();
+    if (_creditAt != null && now.difference(_creditAt!).inMinutes < 5) return;
+    _creditAt = now;
+    for (final s in await EfrisRepo.creditQueue()) {
+      final id = '${s['id']}';
+      final r = await _call({'action': 'credit', 'ref': id, 'fdn': s['fdn'], 'reason': s['reason'] ?? ''});
+      if (r.error == 'not_allowed' || r.error == 'efris_off') return; // the owner's or manager's phone will send it
+      if (!r.ok) {
+        await EfrisRepo.saveCredit(id, null, r.text);
+        if (r.temporary) return;
+        continue;
+      }
+      final ref = '${r.data['reference']}';
+      switch (r.data['state']) {
+        case 'approved':
+          await EfrisRepo.saveCredit(id, 'credit_done', 'Credit note ${r.data['credit_fdn']}');
+        case 'rejected':
+          await EfrisRepo.saveCredit(id, 'credit_failed', 'URA rejected ref $ref. Check the EFRIS portal.');
+        default:
+          await EfrisRepo.saveCredit(id, 'credit_wait', 'Sent to URA, awaiting approval (ref $ref)');
+      }
+    }
+  }
+
   /// Sends every sale this phone still owes URA. Called by a timer, after a sale, and by the Retry buttons.
   static Future<int> sendPending() async {
     if (_busy || !CloudConfig.ready) return 0;
     _busy = true;
     var sent = 0;
     try {
+      await sendCredits();
       for (final id in await EfrisRepo.pendingHere()) {
         final f = await submit(id);
         if (f.done) {

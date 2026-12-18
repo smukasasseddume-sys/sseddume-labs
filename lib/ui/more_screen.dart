@@ -7,6 +7,7 @@ import 'installer_console.dart';
 import '../cloud/cloud_auth.dart';
 import 'cash_close_screen.dart';
 import 'efris_screen.dart';
+import 'pay_screen.dart';
 import 'cloud_screens.dart';
 import 'expenses_screen.dart';
 import 'suppliers_screen.dart';
@@ -228,9 +229,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 24),
           Text(t('cloud_title')),
           const SizedBox(height: 8),
-          if (app.cloudLinked)
-            const ShopCodeTile()
-          else
+          if (app.cloudLinked) ...[
+            const ShopCodeTile(),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.payments),
+              title: Text(t('pay_more_title')),
+              subtitle: Text(t('pay_more_short')),
+              onTap: () => openPayScreen(context),
+            ),
+          ] else
             FilledButton.icon(
               onPressed: () => showConnectCloud(context),
               icon: const Icon(Icons.cloud_upload),

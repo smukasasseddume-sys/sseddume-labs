@@ -51,6 +51,23 @@ class SyncRepo {
     return r.isEmpty ? null : Map<String, Object?>.from(r.first);
   }
 
+  /// Two phones may change one sale. A void and URA's FDN must survive whichever copy arrives last.
+  /// Returns null when the incoming copy is missing neither.
+  static Map<String, Object?>? _keepSale(Map<String, Object?> mine, Map data) {
+    final myVoid = mine['status'] == 'void';
+    final losesVoid = myVoid && data['status'] != 'void';
+    final losesFdn = mine['efris_fdn'] != null && data['efris_fdn'] == null;
+    if (!losesVoid && !losesFdn) return null;
+    final voided = myVoid || data['status'] == 'void';
+    final from = mine['efris_fdn'] != null ? mine : data;
+    final credit = [mine['efris_state'], data['efris_state']].where((x) => '$x'.startsWith('credit_'));
+    return {
+      if (voided) 'status': 'void',
+      for (final k in const ['efris_fdn', 'efris_code', 'efris_qr', 'efris_id']) k: from[k],
+      'efris_state': from['efris_fdn'] == null ? null : !voided ? 'done' : credit.isEmpty ? 'credit_todo' : credit.first,
+    };
+  }
+
   /// Put everything this phone already has into the outbox (used once, when a shop is connected to the cloud).
   static Future<void> enqueueAll() async {
     final db = await AppDb.get();
@@ -92,6 +109,17 @@ class SyncRepo {
         final isSetting = tbl == 'settings';
         if (isSetting ? !kSyncedSettings.contains(id) : !kSyncTables.containsKey(tbl)) continue;
         if (r['device'] == device) continue; // this phone's own change coming back
+        if (tbl == 'sales' && r['deleted'] != true && r['data'] is Map) {
+          final old = await txn.query('sales', where: 'id=?', whereArgs: [id]);
+          final keep = old.isEmpty ? null : _keepSale(old.first, r['data'] as Map);
+          if (keep != null) {
+            await txn.update('sales', keep, where: 'id=?', whereArgs: [id]);
+            await txn.rawInsert(
+                "INSERT OR REPLACE INTO sync_outbox(tbl,row_id,op,ts) VALUES('sales',?,'u',?)", [id, nowMs()]);
+            changed = true;
+            continue;
+          }
+        }
         final ts = (r['client_ts'] as num).toInt();
         final pend = await txn.query('sync_outbox', where: 'tbl=? AND row_id=?', whereArgs: [tbl, id]);
         if (pend.isNotEmpty) {
