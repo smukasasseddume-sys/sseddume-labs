@@ -142,7 +142,7 @@ class PayClient {
     final amount = '${r['amount']}'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
     return (
       txRef: '${r['tx_ref']}',
-      text: 'Send exactly UGX $amount to $nums (${m['name']}). Then type the Transaction ID from the confirmation SMS and tap Confirm.',
+      text: 'Send exactly UGX $amount to $nums (${m['name']}). Airtel or MTN adds a small charge on top. Then type the TID (transaction ID) from the PAID SMS you receive and tap Confirm.',
     );
   }
 

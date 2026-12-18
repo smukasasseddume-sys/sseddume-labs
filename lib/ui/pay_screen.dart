@@ -320,7 +320,7 @@ class _PayScreenState extends State<PayScreen> with WidgetsBindingObserver {
                         const SizedBox(height: 16),
                         Text(_momo!),
                         const SizedBox(height: 8),
-                        TextField(controller: _tid, decoration: deco('Transaction ID from the SMS', icon: Icons.tag)),
+                        TextField(controller: _tid, decoration: deco('TID number from the SMS', icon: Icons.tag)),
                         const SizedBox(height: 8),
                         FilledButton(
                           onPressed: _claim,
