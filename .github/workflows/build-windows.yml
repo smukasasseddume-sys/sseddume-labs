@@ -84,10 +84,16 @@ jobs:
 
       - name: Make the installer (optional)
         continue-on-error: true
+        env:
+          # Git Bash must not rewrite the /D and /O switches below as if they were file paths.
+          MSYS_NO_PATHCONV: "1"
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           choco install innosetup -y --no-progress || true
-          VER="$(grep '^version:' pubspec.yaml | sed -E 's/version: *//; s/\+.*//')"
+          VER="$(grep '^version:' pubspec.yaml | sed -E 's/version: *//; s/\+.*//' | tr -d '\r')"
           ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$ISCC" ] || ISCC="$(ls /c/Users/*/AppData/Local/Programs/Inno\ Setup\ 6/ISCC.exe 2>/dev/null | head -1)"
+          echo "Installer compiler: $ISCC, app version: $VER"
           mkdir -p installer_out
           "$ISCC" "/DSourceDir=$(cygpath -w "$PWD/build/windows/x64/runner/Release")" "/DAppVersion=$VER" \
             "/O$(cygpath -w "$PWD/installer_out")" "$(cygpath -w "$PWD/tool/windows/installer.iss")"
