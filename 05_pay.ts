@@ -304,6 +304,20 @@ async function claim(b: any, req: Request) {
   return reply({ ok: true });
 }
 
+// Any signed-in member: this shop's recent payments, newest first.
+async function history(req: Request) {
+  const token = (req.headers.get("Authorization") ?? "").replace("Bearer ", "");
+  const { data } = await admin.auth.getUser(token);
+  if (!data?.user) return fail("not_allowed");
+  const { data: m } = await admin.from("members").select("shop_id,active").eq("user_id", data.user.id).maybeSingle();
+  if (!m?.active) return fail("not_allowed");
+  const { data: s } = await admin.from("shops").select("license_key").eq("id", m.shop_id).maybeSingle();
+  const { data: rows } = await admin.from("payments")
+    .select("tx_ref,months,amount_ugx,status,provider,paid_at,created_at,new_expires_at")
+    .eq("license_key", s?.license_key ?? "").order("created_at", { ascending: false }).limit(30);
+  return reply({ ok: true, payments: rows ?? [] });
+}
+
 // deno-lint-ignore no-explicit-any
 async function status(b: any) {
   const ref = String(b.tx_ref ?? "");
@@ -335,6 +349,7 @@ Deno.serve(async (req: Request) => {
     const body = await req.json();
     if (body.action === "ping") return reply({ ok: true, ready: !!FLW_SECRET_KEY && !!FLW_SECRET_HASH });
     if (body.action === "sub") return await subState(req);
+    if (body.action === "history") return await history(req);
     if (body.action === "quote") return await quote(body, req);
     if (body.action === "start") return await start(body, req);
     if (body.action === "claim") return await claim(body, req);
