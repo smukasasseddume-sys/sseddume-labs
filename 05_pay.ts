@@ -122,7 +122,7 @@ async function priceOptions(lic: any): Promise<{ months: number; amount: number 
   }
   const w = lic.max_workers ?? (lic.plan === "PRO_6" ? 5 : 2);
   const week = w <= 2 ? 5000 : w <= 5 ? 10000 : 10000 + 2000 * (w - 5);
-  return [{ months: 0, amount: week }, { months: 1, amount: week * 4 }, { months: 12, amount: week * 44 }];
+  return [{ months: 0, amount: week }, { months: 1, amount: week * 4 }, { months: 3, amount: week * 11 }, { months: 12, amount: week * 44 }];
 }
 
 // deno-lint-ignore no-explicit-any
