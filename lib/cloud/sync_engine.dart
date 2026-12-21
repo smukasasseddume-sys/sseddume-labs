@@ -30,6 +30,9 @@ class Sync {
   /// Called after changes arrived from other phones (settings, people or data), so the app can refresh.
   Future<void> Function()? onRemote;
 
+  /// This worker's login was switched off by the owner: sign out here too.
+  Future<void> Function()? onSuspended;
+
   SupabaseClient get _sb => Supabase.instance.client;
   String? _shopId;
   String _device = '';
@@ -110,6 +113,16 @@ class Sync {
               _debounce = Timer(const Duration(milliseconds: 700), syncNow);
             },
           )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'members',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'shop_id', value: shop),
+            callback: (_) {
+              _debounce?.cancel();
+              _debounce = Timer(const Duration(milliseconds: 500), syncNow);
+            },
+          )
           .subscribe();
     } catch (_) {
       // live updates are optional: the 45-second check still keeps everything in step
@@ -127,12 +140,24 @@ class Sync {
       do {
         _again = false;
         if (_sb.auth.currentSession == null) {
+          if (await _checkSuspended()) break;
           _set('auth');
           break;
         }
         _set('syncing');
-        await _push();
-        var changed = await _pullMembers();
+        // People first: a suspension or a changed permission must reach this phone even when sending data fails.
+        var changed = false;
+        try {
+          changed = await _pullMembers();
+        } catch (_) {}
+        try {
+          await _push();
+        } catch (e) {
+          try {
+            if (await _pullMembers()) await onRemote?.call(); // a switched-off account is refused here first
+          } catch (_) {}
+          rethrow;
+        }
         if (await _pullRecords()) changed = true;
         if (changed) {
           _muted = true;
@@ -177,6 +202,27 @@ class Sync {
       await _sb.from('sync_records').upsert(rows, onConflict: 'shop_id,tbl,id');
       await SyncRepo.outboxClear(batch);
     }
+  }
+
+  /// A suspended worker cannot renew the login, so the phone would otherwise stay signed in for ever.
+  Future<bool> _checkSuspended() async {
+    try {
+      await _sb.auth.refreshSession();
+    } on AuthException catch (e) {
+      if ('${e.message}'.toLowerCase().contains('banned')) {
+        await onSuspended?.call();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Look for people changes right now (used before taking money). Gives up quickly when offline.
+  Future<void> refreshPeople() async {
+    if (!CloudConfig.ready || _shopId == null) return;
+    try {
+      if (await _pullMembers().timeout(const Duration(seconds: 3))) await onRemote?.call();
+    } catch (_) {}
   }
 
   /// People of the shop. Returns true when this phone's list changed.

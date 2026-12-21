@@ -10,6 +10,15 @@ import '../cloud/sync_tables.dart';
 class AppDb {
   static Database? _db;
   static const int _latest = 10;
+  static const int latestVersion = _latest;
+  static Future<String> path() async => p.join(await getDatabasesPath(), 'sseddume_labs.db');
+
+  /// Closes the database so its file can be replaced (restore); the next get() opens the new file.
+  static Future<void> closeForRestore() async {
+    final d = _db;
+    _db = null;
+    await d?.close();
+  }
 
   static Future<Database> get() async {
     if (_db != null) return _db!;
@@ -17,8 +26,20 @@ class AppDb {
     _db = await openDatabase(
       p.join(dir, 'sseddume_labs.db'),
       version: _latest,
+      // Faster saves and no waiting between reading and writing (the phone keeps working while it syncs).
+      onConfigure: (db) async {
+        try {
+          await db.rawQuery('PRAGMA journal_mode=WAL');
+          await db.execute('PRAGMA synchronous=NORMAL');
+        } catch (_) {}
+      },
       onCreate: (db, v) => _migrate(db, 0, v),
       onUpgrade: (db, from, to) => _migrate(db, from, to),
+      // Covering indexes: the stock totals in the product list are read from the index alone.
+      onOpen: (db) async {
+        await db.execute('CREATE INDEX IF NOT EXISTS ix_moves_product_qv ON stock_moves(product_id, qty, value)');
+        await db.execute('CREATE INDEX IF NOT EXISTS ix_moves_variant_qv ON stock_moves(variant_id, qty, value)');
+      },
     );
     return _db!;
   }

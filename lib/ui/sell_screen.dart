@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import '../cloud/sync_engine.dart';
 import '../cloud/efris.dart';
 import '../core/receipt.dart';
 import '../core/receipt_printer.dart';
@@ -340,6 +341,8 @@ class _SellScreenState extends State<SellScreen> {
   }
 
   Future<void> _doCheckout() async {
+    await Sync.i.refreshPeople(); // a suspension or a changed permission must stop this sale
+    if (!mounted || context.app.user?.has(Perm.sell) != true) return;
     final res = await showModalBottomSheet<CheckoutResult>(
       context: context,
       isScrollControlled: true,
@@ -612,17 +615,19 @@ class _SellScreenState extends State<SellScreen> {
         ),
         Expanded(
           child: _results.isNotEmpty
-              ? ListView(children: [
-                  for (final p in _results)
-                    ListTile(
+              ? ListView.builder(
+                  itemCount: _results.length,
+                  itemBuilder: (_, i) {
+                    final p = _results[i];
+                    return ListTile(
                       title: Text(p.name),
                       subtitle: Text(p.hasVariants
                           ? '${_priced(p).priceLabel} · ${t('var_count', {'n': '${p.variantCount}'})}'
                           : _priced(p).priceLabel),
                       trailing: Text(p.isService ? t('service') : fmtQty(p.stock, p.baseUnit)),
                       onTap: () => _addProduct(p),
-                    ),
-                ])
+                    );
+                  })
               : _cart.isEmpty
                   ? Center(
                       child: Padding(

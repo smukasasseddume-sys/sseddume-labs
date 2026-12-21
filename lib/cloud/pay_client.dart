@@ -149,6 +149,12 @@ class PayClient {
   /// The client's transaction ID. When our phone has seen the same ID, the licence is switched on at once.
   static Future<void> claim(String txRef, String tid) => _call({'action': 'claim', 'tx_ref': txRef, 'tid': tid});
 
+  /// This shop's recent payments, newest first.
+  static Future<List<Map<String, dynamic>>> history() async {
+    final r = await _call({'action': 'history'});
+    return [for (final x in (r['payments'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+  }
+
   /// Asks whether the payment arrived. When it has, the licence is already switched on.
   static Future<({PayState state, String? expiresAt})> status(String txRef) async {
     final r = await _call({'action': 'status', 'tx_ref': txRef});

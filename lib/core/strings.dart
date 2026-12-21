@@ -585,6 +585,7 @@ class Strings {
     'plan_hint': 'e.g. 1 owner 2 workers',
     'license_auto_hint': 'Say the plan in words: "one owner one shop two workers lifetime" or "one owner two shops five workers each". Without the word lifetime: 3 days free, then pay weekly, monthly or yearly.',
     'pay_week': '1 week',
+    'backup_bad_file': 'That is not a Sseddume Labs backup file.',
     'make_license': 'Make licence',
     'license_made': 'Licence ready: 1 owner · {w} workers · {p} phones',
     'license_until': 'valid until {d}',

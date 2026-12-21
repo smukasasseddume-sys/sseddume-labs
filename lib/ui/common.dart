@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'calculator.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -53,15 +54,31 @@ InputDecoration deco(String label, {String? hint, String? suffix, IconData? icon
     );
 
 Widget moneyField(TextEditingController c, String label,
-        {ValueChanged<String>? onChanged, String suffix = 'UGX', bool autofocus = false}) =>
-    TextField(
-      controller: c,
-      autofocus: autofocus,
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      decoration: deco(label, suffix: suffix),
-      onChanged: onChanged,
-    );
+    {ValueChanged<String>? onChanged, String suffix = 'UGX', bool autofocus = false, bool calc = false}) {
+  Widget field(BuildContext? context) => TextField(
+        controller: c,
+        autofocus: autofocus,
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: deco(label, suffix: suffix).copyWith(
+          suffixIcon: (calc && context != null)
+              ? IconButton(
+                  tooltip: 'Calculator',
+                  icon: const Icon(Icons.calculate),
+                  onPressed: () async {
+                    final v = await showCalculator(context, initial: c.text);
+                    if (v != null) {
+                      c.text = '$v';
+                      onChanged?.call(c.text);
+                    }
+                  },
+                )
+              : null,
+        ),
+        onChanged: onChanged,
+      );
+  return calc ? Builder(builder: (ctx) => field(ctx)) : field(null);
+}
 
 EdgeInsets sheetPadding(BuildContext c) =>
     EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.of(c).viewInsets.bottom);

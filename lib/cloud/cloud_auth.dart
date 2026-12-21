@@ -260,7 +260,7 @@ class CloudAuth {
       if (active != null) 'active': active,
       if (setPerms) 'perms': perms?.map((p) => p.name).toList(),
     });
-    await refreshMembers();
+    if (await refreshMembers()) DataBus.i.bump(); // so the Team list shows the new state at once
   }
 
   static Future<void> signOut() async {

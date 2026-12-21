@@ -262,6 +262,32 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
+  /// The whole shop's stock in one line: what it cost and what it would bring in if all sold.
+  Widget _stockTotals() {
+    var cost = 0, items = 0;
+    double sell = 0;
+    for (final p in _items) {
+      if (p.isService || p.stock <= 0) continue;
+      items++;
+      cost += p.stockValue;
+      sell += p.stock * p.price / (p.priceQty > 0 ? p.priceQty : 1);
+    }
+    if (items == 0) return const SizedBox.shrink();
+    final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
+    const big = TextStyle(fontSize: 20, fontWeight: FontWeight.w800);
+    Widget col(String label, String value) =>
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: hint), Text(value, style: big)]));
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: kGreen.withOpacity(.1), borderRadius: BorderRadius.circular(14)),
+      child: Row(children: [
+        col('Stock worth (what it cost)', fmtMoney(cost)),
+        col('If all sold ($items products)', fmtMoney(sell.round())),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -313,6 +339,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
             IconButton.filled(onPressed: _scan, icon: const Icon(Icons.qr_code_scanner)),
           ]),
         ),
+        if (me.has(Perm.viewCost) && _q.text.isEmpty) _stockTotals(),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -560,9 +587,12 @@ class _StockInSheetState extends State<StockInSheet> {
   int _qty = 0;
   bool _saving = false;
   final _cost = TextEditingController();
+  final _unit = TextEditingController(); // cost of one piece (worked out from the total, or typed)
+  bool _unitMode = false;
   final _note = TextEditingController();
   final _paid = TextEditingController();
   final _labels = TextEditingController();
+  final _fill = TextEditingController();
   Supplier? _sup;
   String _method = 'cash';
   DateTime? _expiry;
@@ -586,9 +616,11 @@ class _StockInSheetState extends State<StockInSheet> {
   @override
   void dispose() {
     _cost.dispose();
+    _unit.dispose();
     _note.dispose();
     _paid.dispose();
     _labels.dispose();
+    _fill.dispose();
     for (final c in _vq.values) {
       c.dispose();
     }
@@ -604,6 +636,75 @@ class _StockInSheetState extends State<StockInSheet> {
       lastDate: DateTime(now.year + 10),
     );
     if (d != null) setState(() => _expiry = d);
+  }
+
+  /// Keeps "cost of one" and "total cost" in step: type either one and the other is worked out.
+  void _syncCost() {
+    final n = _received;
+    setState(() {
+      if (n <= 0) return;
+      if (_unitMode) {
+        final u = int.tryParse(_unit.text) ?? 0;
+        _cost.text = u > 0 ? '${u * n}' : '';
+      } else {
+        final c = int.tryParse(_cost.text) ?? 0;
+        _unit.text = c > 0 ? '${(c / n).round()}' : '';
+      }
+    });
+  }
+
+  /// The sums under the cost boxes: what one piece cost, what the delivery brings in when sold, and the profit.
+  Widget _mathBox(BuildContext context) {
+    final n = _received;
+    final cost = _costVal;
+    if (n <= 0 || cost <= 0) return const SizedBox.shrink();
+    final p = widget.product;
+    final per = p.priceQty > 0 ? p.priceQty : 1;
+    double sell = 0;
+    if (_byVariant) {
+      for (final v in widget.variants) {
+        sell += _variantQty(v.id) * (v.price ?? p.price) / per;
+      }
+    } else {
+      sell = n * p.price / per;
+    }
+    final profit = sell - cost;
+    final good = profit >= 0;
+    final pct = sell > 0 ? (profit / sell * 100).round() : 0;
+    Widget line(String a, String b, {Color? c, bool bold = false}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [
+            Expanded(child: Text(a)),
+            Text(b, style: TextStyle(fontWeight: bold ? FontWeight.w700 : null, color: c)),
+          ]),
+        );
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: (good ? Colors.green : Colors.red).withOpacity(.08),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(children: [
+        line('In this delivery', fmtQty(n, p.baseUnit)),
+        line('Cost of one', fmtMoney((cost / n).round())),
+        if (p.price > 0) ...[
+          line('Worth when all sold', fmtMoney(sell.round())),
+          line(good ? 'Profit' : 'Loss', '${fmtMoney(profit.abs().round())}  ($pct%)',
+              c: good ? Colors.green.shade800 : Colors.red.shade700, bold: true),
+        ],
+      ]),
+    );
+  }
+
+  /// Same amount in every size / colour box (e.g. 5 of each arrived).
+  void _fillAll() {
+    final n = int.tryParse(_fill.text.trim());
+    if (n == null || n <= 0) return;
+    for (final c in _vq.values) {
+      c.text = '$n';
+    }
+    _syncCost();
   }
 
   Widget _variantRow(ProductVariant v) => Padding(
@@ -623,7 +724,7 @@ class _StockInSheetState extends State<StockInSheet> {
               autofocus: v.id == widget.focusVariantId,
               keyboardType: TextInputType.number,
               decoration: deco(context.tr('var_received')),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => _syncCost(),
             ),
           ),
         ]),
@@ -649,7 +750,8 @@ class _StockInSheetState extends State<StockInSheet> {
         expiry: _expiry?.millisecondsSinceEpoch,
         by: context.me,
       );
-      if (_queue) {
+      try {
+        if (_queue) {
         if (_byVariant) {
           // one sticker for each piece that arrived, for each size / colour
           for (final e in vq.entries) {
@@ -659,6 +761,10 @@ class _StockInSheetState extends State<StockInSheet> {
           final n = int.tryParse(_labels.text) ?? _defaultLabels;
           if (n > 0) await Repo.queueLabels(widget.product.id, n);
         }
+        }
+      } catch (e) {
+        // the stock is already saved; only the sticker queue failed, so do not let the user save again
+        if (mounted) toast(context, errMsg(context, e));
       }
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -679,6 +785,15 @@ class _StockInSheetState extends State<StockInSheet> {
         if (_byVariant) ...[
           Text(t('var_stock_in_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
           const SizedBox(height: 8),
+          Row(children: [
+            SizedBox(
+              width: 150,
+              child: TextField(controller: _fill, keyboardType: TextInputType.number, decoration: deco('Same for all')),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(onPressed: _fillAll, child: const Text('Fill all')),
+          ]),
+          const SizedBox(height: 8),
           for (final v in widget.variants) _variantRow(v),
           if (_received > 0)
             Text('${t('total')}: ${fmtQty(_received, widget.product.baseUnit)}',
@@ -687,12 +802,30 @@ class _StockInSheetState extends State<StockInSheet> {
           QtyInput(
             units: widget.units,
             initialUnit: widget.units.length - 1,
-            onChanged: (q) => setState(() => _qty = q),
+            onChanged: (q) {
+              _qty = q;
+              _syncCost();
+            },
           ),
           if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
         ],
         const SizedBox(height: 12),
-        moneyField(_cost, t('cost_total'), onChanged: (_) => setState(() {})),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: moneyField(_unit, 'Cost of one', calc: true, onChanged: (_) {
+              _unitMode = true;
+              _syncCost();
+            }),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: moneyField(_cost, t('cost_total'), calc: true, onChanged: (_) {
+              _unitMode = false;
+              _syncCost();
+            }),
+          ),
+        ]),
+        _mathBox(context),
         const SizedBox(height: 12),
         if (context.me.has(Perm.suppliers)) ...[
           ListTile(
@@ -709,7 +842,7 @@ class _StockInSheetState extends State<StockInSheet> {
             },
           ),
           if (_sup != null) ...[
-            moneyField(_paid, t('paid_now'), onChanged: (_) => setState(() {})),
+            moneyField(_paid, t('paid_now'), calc: true, onChanged: (_) => setState(() {})),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(

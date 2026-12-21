@@ -438,8 +438,17 @@ class _VariantCountSheetState extends State<VariantCountSheet> {
           if (e.value.text.trim().isNotEmpty) e.key: int.tryParse(e.value.text.trim()) ?? 0,
       };
 
+  bool get _invalid => _c.values.any((c) {
+        final s = c.text.trim();
+        return s.isNotEmpty && ((int.tryParse(s) ?? -1) < 0);
+      });
+
   Future<void> _save() async {
     if (_saving) return;
+    if (_invalid) {
+      toast(context, errMsg(context, const AppError('bad_qty')));
+      return;
+    }
     _saving = true;
     try {
       await Repo.setVariantCounts(

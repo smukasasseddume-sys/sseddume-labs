@@ -732,6 +732,9 @@ class Repo {
     await db.transaction((txn) async {
       final kind = await txn.query('products', columns: ['kind'], where: 'id=?', whereArgs: [productId]);
       if (kind.isNotEmpty && kind.first['kind'] == 'service') throw const AppError('service_no_stock');
+      // What we owe the supplier is written one line per stock line, so cancelling or correcting one size
+      // changes the right amount.
+      final lines = split.isEmpty ? <int>[totalCost] : <int>[];
       if (split.isEmpty) {
         await txn.insert('stock_moves', {
           'id': newId(),
@@ -758,6 +761,7 @@ class Repo {
           // each variant takes its share of the cost; the last one takes what is left, so nothing is lost
           final share = n == split.length ? left : (totalCost * e.value) ~/ received;
           left -= share;
+          lines.add(share);
           await txn.insert('stock_moves', {
             'id': newId(),
             'product_id': productId,
@@ -774,15 +778,18 @@ class Repo {
       }
       if (supplierId != null && totalCost > 0) {
         // The purchase adds to what we owe; whatever we pay today reduces it again.
-        await txn.insert('supplier_ledger', {
-          'id': newId(),
-          'supplier_id': supplierId,
-          'amount': totalCost,
-          'kind': 'purchase',
-          'note': note,
-          'user_id': by.id,
-          'created_at': now,
-        });
+        for (final a in lines) {
+          if (a <= 0) continue;
+          await txn.insert('supplier_ledger', {
+            'id': newId(),
+            'supplier_id': supplierId,
+            'amount': a,
+            'kind': 'purchase',
+            'note': note,
+            'user_id': by.id,
+            'created_at': now,
+          });
+        }
         if (paidNow > 0) {
           await txn.insert('supplier_ledger', {
             'id': newId(),
@@ -941,8 +948,16 @@ class Repo {
 
       // What we owe the supplier: undo the old purchase line, and add the corrected one.
       if (oldCost > 0 && (!replacing || cost != oldCost)) {
-        final led = await txn.query('supplier_ledger',
+        var led = await txn.query('supplier_ledger',
             where: "kind='purchase' AND created_at=? AND amount=?", whereArgs: [at, oldCost], limit: 1);
+        if (led.isEmpty) {
+          // purchases saved before each size had its own debt line: take this line's cost off the whole-purchase line
+          led = await txn.query('supplier_ledger',
+              where: "kind='purchase' AND created_at=? AND amount>?",
+              whereArgs: [at, oldCost],
+              orderBy: 'amount',
+              limit: 1);
+        }
         if (led.isNotEmpty) {
           final sup = led.first['supplier_id'] as String;
           await txn.insert('supplier_ledger', {

@@ -1,4 +1,7 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../core/backup.dart';
 import '../core/util.dart';
 import '../data/models.dart';
 import '../data/repo.dart';
@@ -66,6 +69,32 @@ class MoreScreen extends StatelessWidget {
             title: Text(t('audit')),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AuditScreen())),
           ),
+        if (me.has(Perm.settings)) ...[
+          ListTile(
+            leading: const Icon(Icons.cloud_upload),
+            title: const Text('Save a backup copy'),
+            subtitle: FutureBuilder<String?>(
+              future: Repo.getSetting('last_backup'),
+              builder: (c, s) {
+                final ms = int.tryParse(s.data ?? '');
+                final when = ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+                final old = when == null || DateTime.now().difference(when).inDays >= 7;
+                return Text(
+                  when == null
+                      ? 'Not saved yet. Keep a copy on your own Google Drive or SD card.'
+                      : 'Last saved ${when.toString().substring(0, 16)}${old ? ' (over a week ago)' : ''}',
+                  style: TextStyle(color: old ? Colors.red.shade700 : null),
+                );
+              },
+            ),
+            onTap: () => _backup(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.settings_backup_restore),
+            title: const Text('Restore from a backup'),
+            onTap: () => _restore(context),
+          ),
+        ],
         ListTile(
           leading: const Icon(Icons.key),
           title: Text(t('change_password')),
@@ -87,6 +116,43 @@ class MoreScreen extends StatelessWidget {
         ),
       ]),
     );
+  }
+}
+
+Future<void> _backup(BuildContext context) async {
+  try {
+    final name = await Backup.save(shop: context.app.shopName);
+    if (context.mounted && name != null) toast(context, 'Backup saved: $name');
+  } catch (e) {
+    if (context.mounted) toast(context, errMsg(context, e));
+  }
+}
+
+Future<void> _restore(BuildContext context) async {
+  final linked = context.app.cloudLinked;
+  final ok = await confirmDialog(context, 'Restore from a backup?',
+      body: linked
+          ? 'Your shop also keeps its data online, so use this only if this phone lost its data. Everything on this phone is replaced by the backup, then the latest records come back from online.'
+          : 'Everything on this phone is replaced by the backup file. Records made after that backup will be lost.');
+  if (!ok || !context.mounted) return;
+  try {
+    if (!await Backup.restore() || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Backup restored'),
+        content: const Text('The app will close now. Open it again and sign in.'),
+        actions: [
+          FilledButton(
+            onPressed: () => (Platform.isAndroid || Platform.isIOS) ? SystemNavigator.pop() : exit(0),
+            child: const Text('Close app'),
+          ),
+        ],
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) toast(context, errMsg(context, e));
   }
 }
 

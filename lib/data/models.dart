@@ -117,7 +117,17 @@ class AppError implements Exception {
 /// Screens listen to this and reload whenever data changes.
 class DataBus extends ChangeNotifier {
   static final DataBus i = DataBus();
-  void bump() => notifyListeners();
+  bool _pending = false;
+
+  /// Several changes in a row (a stock-in and its stickers) reload the screens once, not once per change.
+  void bump() {
+    if (_pending) return;
+    _pending = true;
+    Future.delayed(const Duration(milliseconds: 80), () {
+      _pending = false;
+      notifyListeners();
+    });
+  }
 }
 
 class ProductUnit {

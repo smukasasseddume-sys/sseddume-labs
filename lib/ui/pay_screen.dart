@@ -117,6 +117,37 @@ class _PayScreenState extends State<PayScreen> with WidgetsBindingObserver {
 
   // Ask every 5 seconds for up to 15 minutes. The server also hears from the provider by itself,
   // so this is only the screen catching up.
+  static String _period(Object? m) => m == 0 ? '1 week' : m == 1 ? '1 month' : m == 12 ? '1 year' : '$m months';
+  static String _day(Object? iso, [int n = 16]) => '$iso'.length < n ? '$iso' : '$iso'.substring(0, n).replaceFirst('T', ' ');
+
+  Future<void> _history() async {
+    try {
+      final rows = await PayClient.history();
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: rows.isEmpty
+              ? const Padding(padding: EdgeInsets.all(24), child: Text('No payments yet.'))
+              : ListView(shrinkWrap: true, children: [
+                  for (final x in rows)
+                    ListTile(
+                      leading: Icon(x['status'] == 'PAID' ? Icons.check_circle : Icons.schedule,
+                          color: x['status'] == 'PAID' ? Colors.green : Colors.orange),
+                      title: Text('${_period(x['months'])}  ·  UGX ${x['amount_ugx']}'),
+                      subtitle: Text(
+                          '${_day(x['paid_at'] ?? x['created_at'])}  ·  ${x['status'] == 'PAID' ? 'Paid' : 'Not paid'}'
+                          '${x['status'] == 'PAID' && x['new_expires_at'] != null ? '  ·  until ${_day(x['new_expires_at'], 10)}' : ''}'),
+                    ),
+                ]),
+        ),
+      );
+    } catch (e) {
+      if (mounted) toast(context, errMsg(context, e));
+    }
+  }
+
   Future<void> _payMomo() async {
     final o = _option;
     if (o == null || _starting) return;
@@ -327,6 +358,12 @@ class _PayScreenState extends State<PayScreen> with WidgetsBindingObserver {
                           child: const Padding(padding: EdgeInsets.all(10), child: Text('Confirm payment')),
                         ),
                       ],
+                      if (widget.licenseKey == null)
+                        TextButton.icon(
+                          onPressed: _history,
+                          icon: const Icon(Icons.receipt_long),
+                          label: const Text('Payment history'),
+                        ),
                       if (_ref != null) ...[
                         const SizedBox(height: 16),
                         if (_review)

@@ -52,6 +52,7 @@ class AppState extends ChangeNotifier {
       if (u != null && u.active) user = u;
     }
     Sync.i.onRemote = reloadShared;
+    Sync.i.onSuspended = logout;
     ready = true;
     notifyListeners();
     if (cloudLinked && user != null) {
