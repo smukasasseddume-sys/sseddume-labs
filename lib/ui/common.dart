@@ -316,6 +316,9 @@ class QtyInput extends StatefulWidget {
   final List<ProductUnit> units;
   final ValueChanged<int> onChanged;
   final int initialUnit;
+
+  /// Told which unit chip was picked, before [onChanged] reports the new quantity.
+  final ValueChanged<ProductUnit>? onUnit;
   final String? label;
 
   /// Quick amounts in base units (e.g. 10, 50, 100 grams) shown as one-tap chips.
@@ -327,6 +330,7 @@ class QtyInput extends StatefulWidget {
     super.key,
     required this.units,
     required this.onChanged,
+    this.onUnit,
     this.initialUnit = 0,
     this.label,
     this.quick = const [],
@@ -380,6 +384,7 @@ class _QtyInputState extends State<QtyInput> {
             selected: _u == i,
             onSelected: (_) {
               setState(() => _u = i);
+              widget.onUnit?.call(widget.units[i]);
               _emit();
             },
           ),
@@ -396,6 +401,7 @@ class _QtyInputState extends State<QtyInput> {
                   _u = base < 0 ? 0 : base;
                   _c.text = '$q';
                 });
+                widget.onUnit?.call(widget.units[_u]);
                 _emit();
               },
             ),
