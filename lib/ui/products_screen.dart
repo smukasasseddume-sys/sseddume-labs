@@ -590,10 +590,12 @@ class _StockInSheetState extends State<StockInSheet> {
   final _unit = TextEditingController(); // cost of one piece (worked out from the total, or typed)
   bool _unitMode = false;
   ProductUnit? _sel; // the unit chip chosen for the quantity (carton, bottle ...)
-  ProductUnit get _selUnit => _sel ?? widget.units.last;
+  // plain products start on the largest unit (carton); sizes / colours start on single pieces so nothing is multiplied by mistake
+  ProductUnit get _selUnit =>
+      _sel ?? (_byVariant ? widget.units.firstWhere((u) => u.baseQty == 1, orElse: () => widget.units.first) : widget.units.last);
 
   /// How many pieces one of the chosen unit holds (1 for a bottle, 12 for a carton of 12).
-  int get _factor => (_byVariant || _selUnit.baseQty <= 0) ? 1 : _selUnit.baseQty;
+  int get _factor => _selUnit.baseQty <= 0 ? 1 : _selUnit.baseQty;
   String get _stockUnitName => _factor > 1 ? _selUnit.name : widget.product.baseUnit;
   final _note = TextEditingController();
   final _paid = TextEditingController();
@@ -608,7 +610,9 @@ class _StockInSheetState extends State<StockInSheet> {
   };
 
   bool get _byVariant => widget.variants.isNotEmpty;
-  int _variantQty(String id) => int.tryParse(_vq[id]?.text.trim() ?? '') ?? 0;
+  /// Pieces for one size / colour: what is typed in its box times the chosen unit (3 cartons of 12 = 36).
+  int _variantQty(String id) =>
+      ((double.tryParse((_vq[id]?.text ?? '').trim().replaceAll(',', '.')) ?? 0) * _factor).round();
 
   /// Pieces received: the typed amount, or the sum of the variant boxes.
   int get _received => _byVariant ? widget.variants.fold<int>(0, (s, v) => s + _variantQty(v.id)) : _qty;
@@ -731,8 +735,8 @@ class _StockInSheetState extends State<StockInSheet> {
             child: TextField(
               controller: _vq[v.id],
               autofocus: v.id == widget.focusVariantId,
-              keyboardType: TextInputType.number,
-              decoration: deco(context.tr('var_received')),
+              keyboardType: TextInputType.numberWithOptions(decimal: _factor > 1),
+              decoration: deco(context.tr('var_received'), suffix: _selUnit.name),
               onChanged: (_) => _syncCost(),
             ),
           ),
@@ -794,6 +798,21 @@ class _StockInSheetState extends State<StockInSheet> {
         if (_byVariant) ...[
           Text(t('var_stock_in_hint'), style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12)),
           const SizedBox(height: 8),
+          if (widget.units.length > 1) ...[
+            // the same carton / piece choice as for plain products: the boxes below are counted in this unit
+            Wrap(spacing: 8, children: [
+              for (final u in widget.units)
+                ChoiceChip(
+                  label: Text(u.name),
+                  selected: _selUnit.name == u.name && _selUnit.baseQty == u.baseQty,
+                  onSelected: (_) {
+                    _sel = u;
+                    _syncCost();
+                  },
+                ),
+            ]),
+            const SizedBox(height: 8),
+          ],
           Row(children: [
             SizedBox(
               width: 150,
