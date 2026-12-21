@@ -1220,6 +1220,18 @@ class Repo {
       WHERE m.product_id=? ORDER BY m.created_at DESC LIMIT ?''', [productId, limit]);
   }
 
+  /// One sale with the cashier's and customer's names (same shape as a row of [recentSales]).
+  static Future<Map<String, Object?>> saleRow(String id) async {
+    final db = await AppDb.get();
+    final r = await db.rawQuery('''
+      SELECT s.*, u.display_name AS cashier, c.name AS customer
+      FROM sales s
+      LEFT JOIN users u ON u.id = s.user_id
+      LEFT JOIN customers c ON c.id = s.customer_id
+      WHERE s.id = ?''', [id]);
+    return r.first;
+  }
+
   static Future<List<Map<String, Object?>>> recentSales(int limit) async {
     final db = await AppDb.get();
     return db.rawQuery('''

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sseddume Labs · Control room</title>
+<style>
+:root{--brand:#1E5B45;--deep:#133A2C;--gold:#E0A100;--red:#D0453D;--paper:#F3F6F4;--ink:#16241E;--mut:#4F6458}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
+header{background:linear-gradient(135deg,var(--brand),var(--deep));color:#fff;padding:18px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{margin:0;font-size:20px}header small{color:#B9D0C5}.sp{flex:1}
+button,input{font:inherit;border-radius:10px;border:1px solid #c9d6cf;padding:8px 12px}button{background:var(--gold);border:0;font-weight:700;color:var(--deep);cursor:pointer}
+main{padding:16px;max-width:1200px;margin:auto}.login{max-width:420px;margin:60px auto;background:#fff;padding:24px;border-radius:18px;display:flex;flex-direction:column;gap:10px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.kpi{background:#fff;border-radius:16px;padding:14px;border-left:6px solid var(--gold)}
+.kpi b{display:block;font-size:26px}.kpi span{color:var(--mut);font-size:13px}.kpi.bad{border-color:var(--red)}
+h2{margin:26px 0 8px;font-size:17px}.card{background:#fff;border-radius:16px;padding:12px;overflow:auto}
+table{border-collapse:collapse;width:100%;min-width:640px}th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #e6ede9;white-space:nowrap}th{color:var(--mut);font-size:12px;text-transform:uppercase}
+.pill{padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;color:#fff;background:var(--mut)}.pill.active,.pill.lifetime{background:#2E8B57}.pill.expiring,.pill.awaiting{background:var(--gold);color:var(--deep)}.pill.expired,.pill.suspended{background:var(--red)}
+.att{padding:10px 14px;border-radius:12px;margin:6px 0;background:#fff;border-left:6px solid var(--gold)}.att.bad{border-color:var(--red)}
+.bars{display:flex;gap:4px;align-items:flex-end;height:90px}.bar{flex:1;background:var(--brand);border-radius:6px 6px 0 0;min-height:2px;position:relative}.bar i{position:absolute;bottom:-18px;left:0;right:0;text-align:center;font-size:10px;color:var(--mut);font-style:normal}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.err{color:var(--red);font-weight:700}.hide{display:none}.mono{font-family:ui-monospace,Consolas,monospace}
+</style></head><body>
+<header><div><h1>Sseddume Labs · Control room</h1><small id="upd">Not connected</small></div><div class="sp"></div><button id="rf" class="hide">Refresh</button><button id="out" class="hide">Lock</button></header>
+<main>
+<div id="login" class="login"><b>Connect</b><input id="url" placeholder="https://YOUR-PROJECT-REF.supabase.co/functions/v1/admin-stats"><input id="pw" type="password" placeholder="Installer password"><button id="go">Open the control room</button><div id="msg" class="err"></div><small>The password stays in this tab only and is never saved.</small></div>
+<div id="app" class="hide">
+<div class="kpis" id="kpis"></div>
+<h2>Needs attention</h2><div id="att"></div>
+<h2>Money paid (last 14 days)</h2><div class="card"><div class="bars" id="bars"></div><div style="height:20px"></div></div>
+<h2>Licences</h2><div class="row"><input id="q" placeholder="Search shop, key or note"><select id="st" style="padding:8px;border-radius:10px"><option value="">All</option><option>active</option><option>lifetime</option><option>expiring</option><option>expired</option><option>suspended</option><option>awaiting</option></select></div><div class="card"><table id="lic"></table></div>
+<h2>Recent payments</h2><div class="card"><table id="pay"></table></div>
+<h2>Received but not claimed (MoMo / Airtel)</h2><div class="card"><table id="sms"></table></div>
+<h2>URA (EFRIS) errors</h2><div class="card"><table id="ef"></table></div>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);let pw="",timer=null,DATA=null;
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ugx=n=>"UGX "+Number(n||0).toLocaleString();const dt=s=>s?String(s).slice(0,16).replace("T"," "):"–";
+$("url").value=localStorage.getItem("adminUrl")||"";
+async function load(){
+  try{const r=await fetch($("url").value.trim(),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({installer_password:pw})});
+    const d=await r.json();if(!d.ok){$("msg").textContent=({bad_installer_password:"Wrong password.",too_many_attempts:"Too many tries. Wait a few minutes."})[d.error]||("Error: "+(d.error||r.status));return false}
+    DATA=d;render();return true}catch(e){$("msg").textContent="Could not reach the function. Check the link.";return false}}
+function table(id,head,rows){$(id).innerHTML="<tr>"+head.map(h=>"<th>"+h+"</th>").join("")+"</tr>"+(rows.length?rows.join(""):"<tr><td colspan="+head.length+">Nothing here</td></tr>")}
+function render(){const d=DATA,t=d.totals,s=t.by_state;$("upd").textContent="Updated "+dt(d.now)+" UTC";
+  const k=(n,l,c)=>`<div class="kpi ${c||""}"><b>${n}</b><span>${l}</span></div>`;
+  $("kpis").innerHTML=k(t.licences,"licences")+k(s.active+s.lifetime+s.expiring,"working")+k(s.expiring,"ending in 3 days",s.expiring?"bad":"")+k(s.expired,"expired",s.expired?"bad":"")+k(s.suspended+s.awaiting,"suspended / awaiting")+k(ugx(t.revenue_7d),"paid, last 7 days")+k(ugx(t.revenue_30d),"paid, last 30 days")+k(t.unclaimed,"unclaimed payments",t.unclaimed?"bad":"");
+  $("att").innerHTML=d.attention.length?d.attention.map(a=>`<div class="att ${a.level}">${esc(a.text)}</div>`).join(""):'<div class="att">All clear.</div>';
+  const days=[];for(let i=13;i>=0;i--){days.push(new Date(Date.now()-i*864e5).toISOString().slice(0,10))}
+  const mx=Math.max(1,...days.map(x=>d.revenue_days[x]||0));$("bars").innerHTML=days.map(x=>`<div class="bar" title="${x}: ${ugx(d.revenue_days[x])}" style="height:${Math.round(((d.revenue_days[x]||0)/mx)*100)}%"><i>${x.slice(8)}</i></div>`).join("");
+  lic();
+  table("pay",["When","Licence","For","Amount","Status","Via","ID typed"],d.payments.map(p=>`<tr><td>${dt(p.paid_at||p.created_at)}</td><td class="mono">${esc(p.license_key)}</td><td>${p.months==0?"1 week":p.months==1?"1 month":p.months==12?"1 year":p.months+" months"}</td><td>${ugx(p.amount_ugx)}</td><td><span class="pill ${p.status=="PAID"?"active":"awaiting"}">${esc(p.status)}</span></td><td>${p.provider=="momo_sms"?"MoMo/Airtel":"Flutterwave"}</td><td class="mono">${esc(p.claim_tid||"")}</td></tr>`));
+  table("sms",["Received","Network","Amount","From","Transaction ID"],d.unclaimed.map(p=>`<tr><td>${dt(p.received_at)}</td><td>${esc(p.network)}</td><td>${ugx(p.amount_ugx)}</td><td>${esc(p.from_phone||"")}</td><td class="mono">${esc(p.tid)}</td></tr>`));
+  table("ef",["When","Shop","Step","Code","Message"],d.efris_errors.map(e=>`<tr><td>${dt(e.at)}</td><td>${esc(e.shop)}</td><td>${esc(e.interface)}</td><td>${esc(e.code||"")}</td><td style="white-space:normal">${esc(e.message||"")}</td></tr>`))}
+function lic(){if(!DATA)return;const q=$("q").value.toLowerCase(),st=$("st").value;
+  table("lic",["Shop","State","Ends","Left","Workers","Phones","Last online","Key","Note"],DATA.licences.filter(l=>(!st||l.state==st)&&(!q||(l.shop+l.key+(l.note||"")).toLowerCase().includes(q))).map(l=>`<tr><td><b>${esc(l.shop)}</b></td><td><span class="pill ${l.state}">${l.state}</span></td><td>${l.expires_at?dt(l.expires_at).slice(0,10):"never"}</td><td>${l.days_left==null?"–":l.days_left+" d"}</td><td>${l.workers}${l.workers_max?" / "+l.workers_max:""}</td><td>${l.devices}</td><td>${dt(l.last_seen)}</td><td class="mono">${esc(l.key)}</td><td>${esc(l.note||"")}</td></tr>`))}
+$("q").oninput=lic;$("st").onchange=lic;
+$("go").onclick=async()=>{pw=$("pw").value;$("msg").textContent="";localStorage.setItem("adminUrl",$("url").value.trim());if(await load()){$("login").classList.add("hide");$("app").classList.remove("hide");$("rf").classList.remove("hide");$("out").classList.remove("hide");timer=setInterval(load,60000)}};
+$("rf").onclick=load;$("out").onclick=()=>{pw="";clearInterval(timer);location.reload()};
+$("pw").onkeydown=e=>{if(e.key=="Enter")$("go").click()};
+</script></body></html>

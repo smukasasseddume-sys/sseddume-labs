@@ -286,30 +286,6 @@ class _SellScreenState extends State<SellScreen> {
     _focusSearch();
   }
 
-  String _receipt(List<SaleLine> lines, int total, List<PaymentInput> pays, int credit, String? customer,
-      [FiscalInfo? fiscal, bool wholesale = false]) {
-    final paid = <String, int>{};
-    for (final p in pays) {
-      paid[p.method] = (paid[p.method] ?? 0) + p.amount;
-    }
-    return buildReceipt(
-      context.app,
-      at: nowMs(),
-      lines: [
-        for (final l in lines)
-          ReceiptLine(l.product.name, fmtQty(l.qty, l.product.baseUnit), l.total, l.product.taxCat, l.discount),
-      ],
-      total: total,
-      paid: paid,
-      credit: credit,
-      customer: customer,
-      cashier: context.me.displayName,
-      fiscal: fiscal,
-      tin: context.app.efrisTin,
-      wholesale: wholesale,
-    );
-  }
-
   /// Reasons typed in the discount windows for the sale being built (written to the activity log).
   final List<String> _discNotes = [];
 
@@ -448,9 +424,12 @@ class _SellScreenState extends State<SellScreen> {
     }
 
     // 3. The receipt.
-    final text = _receipt(lines, total, res.payments, total - paid, res.customerName, fiscal,
-        saleType == 'wholesale' && context.app.sellsBoth);
-    final qr = (fiscal != null && fiscal.done) ? fiscal.qr : null;
+    final row = await Repo.saleRow(saleId);
+    if (!mounted) return;
+    final rec = await loadSaleReceipt(context.app, row);
+    if (!mounted) return;
+    final text = rec.text;
+    final qr = rec.qr;
     if (Platform.isWindows) {
       // Print in the background so the screen does not wait for the printer.
       ReceiptPrinter.autoPrint(text, qr: qr).then((err) {

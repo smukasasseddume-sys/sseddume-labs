@@ -172,6 +172,7 @@ class Strings {
     'receipt': 'Receipt',
     'cashier': 'Served by',
     'thanks': 'Thank you!',
+    'customer': 'Customer',
     // payment methods
     'm_cash': 'Cash',
     'm_mtn_momo': 'MTN MoMo',

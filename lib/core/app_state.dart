@@ -26,6 +26,7 @@ class AppState extends ChangeNotifier {
   bool get sellsBoth => priceMode == 'both';
   bool efrisOn = false; // fiscal receipts with URA EFRIS (shared by every phone of the shop)
   String efrisTin = '';
+  String shopPhone = '', shopAddress = '', receiptFooter = '';
   String themeColor = 'green';
   AppUser? user;
 
@@ -35,6 +36,9 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     lang = await Repo.getSetting('lang') ?? 'en';
     shopName = await Repo.getSetting('shop_name') ?? '';
+    shopPhone = await Repo.getSetting('shop_phone') ?? '';
+    shopAddress = await Repo.getSetting('shop_address') ?? '';
+    receiptFooter = await Repo.getSetting('receipt_footer') ?? '';
     themeMode = await Repo.getSetting('theme_mode') ?? 'system';
     themeColor = await Repo.getSetting('theme_color') ?? 'green';
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? 0;
@@ -75,6 +79,9 @@ class AppState extends ChangeNotifier {
   /// Shared settings or people changed on another phone.
   Future<void> reloadShared() async {
     shopName = await Repo.getSetting('shop_name') ?? shopName;
+    shopPhone = await Repo.getSetting('shop_phone') ?? shopPhone;
+    shopAddress = await Repo.getSetting('shop_address') ?? shopAddress;
+    receiptFooter = await Repo.getSetting('receipt_footer') ?? receiptFooter;
     rounding = int.tryParse(await Repo.getSetting('rounding') ?? '') ?? rounding;
     openingFloat = int.tryParse(await Repo.getSetting('opening_float') ?? '') ?? openingFloat;
     blockOversell = (await Repo.getSetting('block_oversell')) == '1';
@@ -307,6 +314,17 @@ class AppState extends ChangeNotifier {
   Future<void> setShopName(String n) async {
     shopName = n;
     await Repo.setSetting('shop_name', n);
+    notifyListeners();
+  }
+
+  /// What every receipt shows under the shop name, and the line at the bottom.
+  Future<void> setReceiptInfo(String phone, String address, String footer) async {
+    shopPhone = phone;
+    shopAddress = address;
+    receiptFooter = footer;
+    await Repo.setSetting('shop_phone', phone);
+    await Repo.setSetting('shop_address', address);
+    await Repo.setSetting('receipt_footer', footer);
     notifyListeners();
   }
 

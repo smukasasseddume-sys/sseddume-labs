@@ -1,5 +1,33 @@
 # Sseddume Labs: setup guide (build 1.8)
 
+## What is new in 1.9.5: one standard receipt
+Every receipt (on screen, on a roll, as PDF, on WhatsApp, new sale or reprint) is now built the same way from the saved sale: shop name, phone and address, a receipt number (e.g. R261220-7K2F), date, cashier and customer, the goods with `2 x 85,000`, subtotal, discount, total, how it was paid, the URA proof, and your own closing line. Owners set the phone, address and closing line on More > shop settings. No server change.
+
+## All the secrets in one place (Supabase > Edge Functions > Secrets)
+| Secret | What for |
+|---|---|
+| `MOMO_AIRTEL_NUMBER`, `MOMO_MTN_NUMBER`, `MOMO_NAME` | what clients are told to pay (e.g. `merchant code 7352936`), and the business name they will see |
+| `MOMO_LISTENER_KEY` | long random password that the SMS forwarder app uses to talk to `momo-sms` |
+| `FLW_SECRET_KEY`, `FLW_SECRET_HASH`, `PAY_REDIRECT_URL` | only when Flutterwave is switched on later |
+| `EFRIS_MASTER_KEY` | protects the URA (EFRIS) details saved for each shop |
+Supabase adds the others (`SUPABASE_URL` and the service key) by itself.
+
+## What is new in 1.9.4: stocking sums, stock total, paying plans
+1. SQL Editor: run `server/09_licence_cleanup.sql`, then follow the two steps written at the top of it. Step 1 lists every licence that never ends. Step 2 moves all of them to the paid plans (3 free days, then they choose a week, month, 3-month or year plan), except the keys you list as lifetime. Do not run step 2 before you have listed your real lifetime keys.
+2. Redeploy `05_pay.ts` (adds the 3-month plan: 11 weeks' price).
+3. Build 1.9.4. Stocking now has a calculator button beside the money boxes, "Cost of one" and "total cost" fill each other in, and a box shows cost per piece, what the delivery is worth when sold and the profit. The Products page shows the whole shop's stock worth.
+
+## What is new in 1.9.3: backups, control room, payment history
+1. Supabase: run nothing new in SQL. Deploy `server/08_admin_stats.ts` as a function named `admin-stats` (Verify JWT OFF) and redeploy `05_pay.ts`.
+2. Your control room: open `tools/admin_dashboard.html` in any browser (or upload it to any free web host). Paste the `admin-stats` link and your installer password. It shows every licence, who is expiring, payments, unclaimed MoMo/Airtel money and URA errors, and refreshes every minute. It only reads; nothing can be changed from it.
+3. Owners: More > "Save a backup copy" saves one file to Google Drive, the SD card or Downloads (the phone asks where). More > "Restore from a backup" brings it back. Ask owners to save one every week.
+4. Clients: Pay screen > "Payment history".
+5. Tests: `python3 tests/run_tests.py` (also runs by itself on GitHub in the "Server tests" workflow).
+
+## What is new in 1.9.2: workers, speed
+1. SQL Editor: run `server/07_realtime_members.sql` (a suspension or a changed permission now reaches the worker's phone within a second).
+2. Build and install 1.9.2 on every phone and PC.
+
 ## What is new in 1.9.1: pay to your MTN / Airtel number
 1. SQL Editor: run `server/06_momo.sql`.
 2. Deploy `server/06_momo_sms.ts` as a function named `momo-sms` (Verify JWT OFF) and redeploy `05_pay.ts`.

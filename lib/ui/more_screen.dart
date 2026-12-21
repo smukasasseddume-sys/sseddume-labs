@@ -236,12 +236,16 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _shop;
+  late final TextEditingController _phone, _addr, _foot;
   late final TextEditingController _float;
 
   @override
   void initState() {
     super.initState();
     _shop = TextEditingController(text: context.app.shopName);
+    _phone = TextEditingController(text: context.app.shopPhone);
+    _addr = TextEditingController(text: context.app.shopAddress);
+    _foot = TextEditingController(text: context.app.receiptFooter);
     final f = context.app.openingFloat;
     _float = TextEditingController(text: f == 0 ? '' : '$f');
   }
@@ -315,12 +319,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 24),
           TextField(controller: _shop, decoration: deco(t('shop_name'))),
           const SizedBox(height: 8),
+          TextField(controller: _phone, keyboardType: TextInputType.phone, decoration: deco('Phone on receipts')),
+          const SizedBox(height: 8),
+          TextField(controller: _addr, decoration: deco('Address on receipts')),
+          const SizedBox(height: 8),
+          TextField(controller: _foot, decoration: deco('Message at the bottom, e.g. Thank you for shopping with us')),
+          const SizedBox(height: 8),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton(
               onPressed: () async {
                 if (_shop.text.trim().isEmpty) return;
                 await app.setShopName(_shop.text.trim());
+                await app.setReceiptInfo(_phone.text.trim(), _addr.text.trim(), _foot.text.trim());
                 await Repo.auditSetting(context.me, 'shop_name', _shop.text.trim());
                 if (context.mounted) toast(context, context.tr('saved'));
               },
