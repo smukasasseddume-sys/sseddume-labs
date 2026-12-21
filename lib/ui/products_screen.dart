@@ -587,8 +587,14 @@ class _StockInSheetState extends State<StockInSheet> {
   int _qty = 0;
   bool _saving = false;
   final _cost = TextEditingController();
-  final _unit = TextEditingController(); // cost of one carton / bottle... (worked out from the total, or typed)
+  final _unit = TextEditingController(); // cost of one piece (worked out from the total, or typed)
   bool _unitMode = false;
+  ProductUnit? _sel; // the unit chip chosen for the quantity (carton, bottle ...)
+  ProductUnit get _selUnit => _sel ?? widget.units.last;
+
+  /// How many pieces one of the chosen unit holds (1 for a bottle, 12 for a carton of 12).
+  int get _factor => (_byVariant || _selUnit.baseQty <= 0) ? 1 : _selUnit.baseQty;
+  String get _stockUnitName => _factor > 1 ? _selUnit.name : widget.product.baseUnit;
   final _note = TextEditingController();
   final _paid = TextEditingController();
   final _labels = TextEditingController();
@@ -602,12 +608,6 @@ class _StockInSheetState extends State<StockInSheet> {
   };
 
   bool get _byVariant => widget.variants.isNotEmpty;
-
-  /// The unit picked on the quantity chips. It starts on the largest one, the same as the chips do.
-  late ProductUnit _buyUnit = widget.units.last;
-
-  /// What "cost of one" means: one of the picked unit. Sizes / colours are counted in single pieces.
-  ProductUnit get _costUnit => _byVariant ? widget.units.first : _buyUnit;
   int _variantQty(String id) => int.tryParse(_vq[id]?.text.trim() ?? '') ?? 0;
 
   /// Pieces received: the typed amount, or the sum of the variant boxes.
@@ -646,21 +646,20 @@ class _StockInSheetState extends State<StockInSheet> {
 
   /// Keeps "cost of one" and "total cost" in step: type either one and the other is worked out.
   void _syncCost() {
-    final n = _received; // always in the smallest unit (bottles)
-    final size = _costUnit.baseQty; // bottles in one of the picked unit (carton = 12)
+    final n = _received / _factor; // how many of the chosen unit (10 cartons), not how many pieces (120 bottles)
     setState(() {
       if (n <= 0) return;
       if (_unitMode) {
         final u = int.tryParse(_unit.text) ?? 0;
-        _cost.text = u > 0 ? '${(u * n / size).round()}' : '';
+        _cost.text = u > 0 ? '${(u * n).round()}' : '';
       } else {
         final c = int.tryParse(_cost.text) ?? 0;
-        _unit.text = c > 0 ? '${(c * size / n).round()}' : '';
+        _unit.text = c > 0 ? '${(c / n).round()}' : '';
       }
     });
   }
 
-  /// The sums under the cost boxes: what one unit cost, what the delivery brings in when sold, and the profit.
+  /// The sums under the cost boxes: what one piece cost, what the delivery brings in when sold, and the profit.
   Widget _mathBox(BuildContext context) {
     final n = _received;
     final cost = _costVal;
@@ -675,6 +674,7 @@ class _StockInSheetState extends State<StockInSheet> {
     } else {
       sell = n * p.price / per;
     }
+    String qtyText(double d) => d == d.roundToDouble() ? '${d.round()}' : d.toStringAsFixed(1);
     final profit = sell - cost;
     final good = profit >= 0;
     final pct = sell > 0 ? (profit / sell * 100).round() : 0;
@@ -693,11 +693,10 @@ class _StockInSheetState extends State<StockInSheet> {
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(children: [
-        line('In this delivery', fmtQty(n, p.baseUnit)),
-        line('Cost of one ${_costUnit.name}', fmtMoney((cost * _costUnit.baseQty / n).round())),
-        // bought by the carton, sold by the bottle: show what each bottle cost too
-        if (_costUnit.baseQty > 1 && isCountUnit(p.baseUnit))
-          line('Cost of one ${p.baseUnit}', fmtMoney((cost / n).round())),
+        line('In this delivery',
+            _factor > 1 ? '${qtyText(n / _factor)} ${_selUnit.name}  (${fmtQty(n, p.baseUnit)})' : fmtQty(n, p.baseUnit)),
+        line('Cost of one $_stockUnitName', fmtMoney((cost / (n / _factor)).round())),
+        if (_factor > 1) line('Cost of one ${p.baseUnit}', fmtMoney((cost / n).round())),
         if (p.price > 0) ...[
           line('Worth when all sold', fmtMoney(sell.round())),
           line(good ? 'Profit' : 'Loss', '${fmtMoney(profit.abs().round())}  ($pct%)',
@@ -812,7 +811,7 @@ class _StockInSheetState extends State<StockInSheet> {
           QtyInput(
             units: widget.units,
             initialUnit: widget.units.length - 1,
-            onUnit: (u) => _buyUnit = u,
+            onUnit: (u) => _sel = u,
             onChanged: (q) {
               _qty = q;
               _syncCost();
@@ -821,15 +820,21 @@ class _StockInSheetState extends State<StockInSheet> {
           if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
         ],
         const SizedBox(height: 12),
-        moneyField(_unit, 'Cost of one ${_costUnit.name}', calc: true, onChanged: (_) {
-          _unitMode = true;
-          _syncCost();
-        }),
-        const SizedBox(height: 8),
-        moneyField(_cost, t('cost_total'), calc: true, onChanged: (_) {
-          _unitMode = false;
-          _syncCost();
-        }),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: moneyField(_unit, 'Cost of one $_stockUnitName', calc: true, onChanged: (_) {
+              _unitMode = true;
+              _syncCost();
+            }),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: moneyField(_cost, t('cost_total'), calc: true, onChanged: (_) {
+              _unitMode = false;
+              _syncCost();
+            }),
+          ),
+        ]),
         _mathBox(context),
         const SizedBox(height: 12),
         if (context.me.has(Perm.suppliers)) ...[

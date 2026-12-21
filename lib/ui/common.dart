@@ -316,9 +316,6 @@ class QtyInput extends StatefulWidget {
   final List<ProductUnit> units;
   final ValueChanged<int> onChanged;
   final int initialUnit;
-
-  /// Told which unit chip was picked, before [onChanged] reports the new quantity.
-  final ValueChanged<ProductUnit>? onUnit;
   final String? label;
 
   /// Quick amounts in base units (e.g. 10, 50, 100 grams) shown as one-tap chips.
@@ -326,11 +323,14 @@ class QtyInput extends StatefulWidget {
 
   /// Start with this amount (in base units) already typed in, in the largest unit that divides it evenly.
   final int? initialBase;
+
+  /// Told which unit chip is chosen (kg, carton ...) every time the box or the chip changes.
+  final ValueChanged<ProductUnit>? onUnit;
   const QtyInput({
     super.key,
+    this.onUnit,
     required this.units,
     required this.onChanged,
-    this.onUnit,
     this.initialUnit = 0,
     this.label,
     this.quick = const [],
@@ -360,6 +360,7 @@ class _QtyInputState extends State<QtyInput> {
 
   /// Reports base units: -1 while the box is empty or invalid, 0 if the user typed 0.
   void _emit() {
+    widget.onUnit?.call(widget.units[_u]);
     final d = double.tryParse(_c.text.trim().replaceAll(',', '.'));
     if (d == null || d < 0) {
       widget.onChanged(-1);
@@ -384,7 +385,6 @@ class _QtyInputState extends State<QtyInput> {
             selected: _u == i,
             onSelected: (_) {
               setState(() => _u = i);
-              widget.onUnit?.call(widget.units[i]);
               _emit();
             },
           ),
@@ -401,7 +401,6 @@ class _QtyInputState extends State<QtyInput> {
                   _u = base < 0 ? 0 : base;
                   _c.text = '$q';
                 });
-                widget.onUnit?.call(widget.units[_u]);
                 _emit();
               },
             ),

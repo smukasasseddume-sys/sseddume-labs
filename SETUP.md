@@ -1,8 +1,5 @@
 # Sseddume Labs: setup guide (build 1.8)
 
-## What is new in 1.9.6: stocking by the carton
-Fixed: on Add stock, "Cost of one" now means one of the unit you tick. 10 cartons at 10,000 is 100,000, not 1,200,000. The sums box also shows what each bottle cost. No database or server change: build and install over the old app.
-
 ## What is new in 1.9.5: one standard receipt
 Every receipt (on screen, on a roll, as PDF, on WhatsApp, new sale or reprint) is now built the same way from the saved sale: shop name, phone and address, a receipt number (e.g. R261220-7K2F), date, cashier and customer, the goods with `2 x 85,000`, subtotal, discount, total, how it was paid, the URA proof, and your own closing line. Owners set the phone, address and closing line on More > shop settings. No server change.
 
