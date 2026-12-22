@@ -93,18 +93,23 @@ class _VariantPickerState extends State<_VariantPicker> {
   }
 }
 
-/// Asks for sizes, styles and colours and makes every combination. Returns how many were new (null = cancelled).
-Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
+/// Asks for sizes, styles and colours and makes every combination. Returns how many were new and how many existing
+/// ones got the price (null = cancelled).
+Future<({int added, int priced})?> showAddVariantsDialog(BuildContext context, Product p) async {
+  final have = {for (final v in await Repo.variants(p.id)) Repo.variantKey(v.size, v.style, v.color)};
   final sizes = TextEditingController();
   final styles = TextEditingController();
   final colors = TextEditingController();
   final price = TextEditingController();
   final wprice = TextEditingController();
-  final n = await showDialog<int>(
+  final n = await showDialog<({int added, int priced})>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setS) {
-        final c = variantCombos(splitVariantList(sizes.text), splitVariantList(styles.text), splitVariantList(colors.text));
+        final plan = Repo.planVariants(
+            splitVariantList(sizes.text), splitVariantList(styles.text), splitVariantList(colors.text), have);
+        final c = plan.fresh + plan.existing;
+        final priceTyped = price.text.isNotEmpty || wprice.text.isNotEmpty;
         return AlertDialog(
           title: Text(ctx.tr('var_add')),
           content: SingleChildScrollView(
@@ -139,10 +144,20 @@ Future<int?> showAddVariantsDialog(BuildContext context, Product p) async {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(ctx.tr('var_price_hint'), style: TextStyle(color: Theme.of(ctx).hintColor, fontSize: 12)),
               ),
-              if (c > 0)
+              if (plan.fresh > 0)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
-                  child: Text(ctx.tr('var_will_make', {'n': '$c'}), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  child: Text(ctx.tr('var_will_make', {'n': '${plan.fresh}'}), style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              if (plan.existing > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    priceTyped
+                        ? '${plan.existing} already exist. The price you typed will be set on them too.'
+                        : '${plan.existing} already exist and are left as they are. Type a price to change theirs.',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
                 ),
             ]),
           ),
@@ -223,8 +238,49 @@ class _VariantsScreenState extends State<VariantsScreen> {
   }
 
   Future<void> _add() async {
-    final n = await showAddVariantsDialog(context, _p);
-    if (n != null && mounted) toast(context, context.tr('var_added', {'n': '$n'}));
+    final r = await showAddVariantsDialog(context, _p);
+    if (r == null || !mounted) return;
+    final parts = <String>[
+      if (r.added > 0) context.tr('var_added', {'n': '${r.added}'}),
+      if (r.priced > 0) 'Price set on ${r.priced} existing variants',
+    ];
+    toast(context, parts.isEmpty ? 'Nothing changed: they all exist already.' : parts.join('. '));
+  }
+
+  /// One price (and wholesale price) for every variant of this product.
+  Future<void> _priceAll() async {
+    final price = TextEditingController();
+    final wprice = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Set the price for all variants'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(
+            '${_vs.length} variants of ${_p.name}. Leave a box empty to keep each variant as it is. Type 0 to go back to the product price.',
+            style: TextStyle(color: Theme.of(ctx).hintColor, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          moneyField(price, ctx.tr('var_price')),
+          if (ctx.app.sellsBoth) ...[
+            const SizedBox(height: 10),
+            moneyField(wprice, ctx.tr('price_wholesale')),
+          ],
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.tr('cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.tr('ok'))),
+        ],
+      ),
+    );
+    final pr = int.tryParse(price.text), wpr = int.tryParse(wprice.text);
+    if (ok != true || (pr == null && wpr == null) || !mounted) return;
+    try {
+      final n = await Repo.setVariantPrices(_p.id, price: pr, wholesalePrice: wpr, by: context.me);
+      if (mounted) toast(context, 'Price set on $n variants');
+    } catch (e) {
+      if (mounted) toast(context, errMsg(context, e));
+    }
   }
 
   Future<void> _edit(ProductVariant v) async {
@@ -333,7 +389,13 @@ class _VariantsScreenState extends State<VariantsScreen> {
     final canEdit = me.has(Perm.editProducts);
     final canStock = me.has(Perm.stockIn);
     return Scaffold(
-      appBar: AppBar(title: Text('${t('variants')}: ${_p.name}')),
+      appBar: AppBar(
+        title: Text('${t('variants')}: ${_p.name}'),
+        actions: [
+          if (canEdit && _vs.isNotEmpty)
+            IconButton(icon: const Icon(Icons.sell), tooltip: 'Set the price for all variants', onPressed: _priceAll),
+        ],
+      ),
       floatingActionButton: canEdit
           ? FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(t('var_add')))
           : null,

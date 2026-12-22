@@ -453,9 +453,28 @@ class Repo {
   static String _vKey(Object? size, Object? style, Object? color) =>
       [style, color, size].map((e) => '${e ?? ''}'.trim().toLowerCase()).join('|');
 
+  static String variantKey(Object? size, Object? style, Object? color) => _vKey(size, style, color);
+
+  /// How many of the combinations typed would be new, and how many the product already has ([have] = their keys).
+  static ({int fresh, int existing}) planVariants(
+      List<String> sizes, List<String> styles, List<String> colors, Set<String> have) {
+    final sz = _cleanList(sizes), st = _cleanList(styles), co = _cleanList(colors);
+    if (sz.isEmpty && st.isEmpty && co.isEmpty) return (fresh: 0, existing: 0);
+    var fresh = 0, existing = 0;
+    for (final style in (st.isEmpty ? <String>[''] : st)) {
+      for (final color in (co.isEmpty ? <String>[''] : co)) {
+        for (final size in (sz.isEmpty ? <String>[''] : sz)) {
+          have.contains(_vKey(size, style, color)) ? existing++ : fresh++;
+        }
+      }
+    }
+    return (fresh: fresh, existing: existing);
+  }
+
   /// Makes every combination of the sizes, styles and colours given (any of the three may be left empty).
-  /// Combinations the product already has are skipped. Returns how many new variants were made.
-  static Future<int> addVariants({
+  /// Combinations the product already has are not made again, but a price given here is set on them. Returns how many
+  /// variants were made and how many existing ones got the price.
+  static Future<({int added, int priced})> addVariants({
     required String productId,
     List<String> sizes = const [],
     List<String> styles = const [],
@@ -465,10 +484,10 @@ class Repo {
     required AppUser by,
   }) async {
     final sz = _cleanList(sizes), st = _cleanList(styles), co = _cleanList(colors);
-    if (sz.isEmpty && st.isEmpty && co.isEmpty) return 0;
+    if (sz.isEmpty && st.isEmpty && co.isEmpty) return (added: 0, priced: 0);
     final db = await AppDb.get();
     final now = nowMs();
-    var added = 0;
+    var added = 0, priced = 0;
     String name = '';
     await db.transaction((txn) async {
       final prod = await txn.query('products', columns: ['name', 'kind'], where: 'id=?', whereArgs: [productId]);
@@ -477,11 +496,27 @@ class Repo {
       name = prod.first['name'] as String;
       final have = await txn.query('product_variants', where: 'product_id=? AND active=1', whereArgs: [productId]);
       final seen = {for (final r in have) _vKey(r['size'], r['style'], r['color'])};
+      final idByKey = {for (final r in have) _vKey(r['size'], r['style'], r['color']): r['id'] as String};
       for (final style in (st.isEmpty ? <String>[''] : st)) {
         for (final color in (co.isEmpty ? <String>[''] : co)) {
           for (final size in (sz.isEmpty ? <String>[''] : sz)) {
             final key = _vKey(size, style, color);
-            if (!seen.add(key)) continue;
+            if (!seen.add(key)) {
+              // it already exists: a price typed here is meant for it too
+              if (price != null || wholesalePrice != null) {
+                await txn.update(
+                    'product_variants',
+                    {
+                      if (price != null) 'price': price,
+                      if (wholesalePrice != null) 'wholesale_price': wholesalePrice,
+                      'updated_at': now,
+                    },
+                    where: 'id=?',
+                    whereArgs: [idByKey[key]]);
+                priced++;
+              }
+              continue;
+            }
             final code = await _freshCode(txn);
             final id = newId();
             await txn.insert('product_variants', {
@@ -503,10 +538,36 @@ class Repo {
           }
         }
       }
-      if (added > 0) await audit(txn, by, 'variant_add', '$name: $added');
+      if (added > 0 || priced > 0) await audit(txn, by, 'variant_add', '$name: $added new, $priced priced');
     });
     DataBus.i.bump();
-    return added;
+    return (added: added, priced: priced);
+  }
+
+  /// Sets the price (and/or wholesale price) of every variant of a product in one go. 0 = back to the product's price.
+  static Future<int> setVariantPrices(String productId, {int? price, int? wholesalePrice, required AppUser by}) async {
+    if (price == null && wholesalePrice == null) return 0;
+    final db = await AppDb.get();
+    var n = 0;
+    await db.transaction((txn) async {
+      final vs = await txn.query('product_variants', columns: ['id'], where: 'product_id=? AND active=1', whereArgs: [productId]);
+      for (final v in vs) {
+        await txn.update(
+            'product_variants',
+            {
+              if (price != null) 'price': price == 0 ? null : price,
+              if (wholesalePrice != null) 'wholesale_price': wholesalePrice == 0 ? null : wholesalePrice,
+              'updated_at': nowMs(),
+            },
+            where: 'id=?',
+            whereArgs: [v['id']]);
+        n++;
+      }
+      final nm = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId]);
+      if (n > 0) await audit(txn, by, 'variant_price', '${nm.isEmpty ? '' : nm.first['name']}: $n');
+    });
+    DataBus.i.bump();
+    return n;
   }
 
   /// Changes the text and price of one variant (its stock and code stay).
