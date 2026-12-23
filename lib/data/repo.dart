@@ -544,6 +544,35 @@ class Repo {
     return (added: added, priced: priced);
   }
 
+  /// Selling prices changed while receiving stock: the product's own price / wholesale price and/or some sizes' prices.
+  static Future<void> updatePricesAtStockIn(String productId,
+      {int? price, int? wholesalePrice, Map<String, int> variantPrices = const {}, required AppUser by}) async {
+    final db = await AppDb.get();
+    await db.transaction((txn) async {
+      final cur = await txn.query('products', columns: ['name'], where: 'id=?', whereArgs: [productId]);
+      if (cur.isEmpty) return;
+      final now = nowMs();
+      if (price != null || wholesalePrice != null) {
+        await txn.update(
+            'products',
+            {
+              if (price != null) 'price': price,
+              if (wholesalePrice != null) 'wholesale_price': wholesalePrice,
+              'updated_at': now,
+            },
+            where: 'id=?',
+            whereArgs: [productId]);
+      }
+      for (final e in variantPrices.entries) {
+        await txn.update('product_variants', {'price': e.value, 'updated_at': now},
+            where: 'id=? AND product_id=?', whereArgs: [e.key, productId]);
+      }
+      await audit(txn, by, 'price_change',
+          '${cur.first['name']}: ${price ?? ''}${variantPrices.isEmpty ? '' : ' (${variantPrices.length} sizes)'}');
+    });
+    DataBus.i.bump();
+  }
+
   /// Sets the price (and/or wholesale price) of every variant of a product in one go. 0 = back to the product's price.
   static Future<int> setVariantPrices(String productId, {int? price, int? wholesalePrice, required AppUser by}) async {
     if (price == null && wholesalePrice == null) return 0;
@@ -772,6 +801,7 @@ class Repo {
     required String productId,
     int qty = 0,
     Map<String, int>? variantQtys,
+    Map<String, int>? variantCosts, // sizes with their own cost: the cost of the whole line, not of one piece
     required int totalCost,
     String? note,
     String? supplierId,
@@ -786,8 +816,14 @@ class Repo {
         if (e.value > 0) e.key: e.value,
     };
     final received = split.isEmpty ? qty : split.values.fold<int>(0, (a, b) => a + b);
+    // sizes with their own cost: the total is what those costs add up to
+    final own = <String, int>{
+      for (final e in (variantCosts ?? const <String, int>{}).entries)
+        if (split.containsKey(e.key)) e.key: e.value,
+    };
+    final total = own.isEmpty ? totalCost : split.keys.fold<int>(0, (a, k) => a + (own[k] ?? 0));
     if (received <= 0) throw const AppError('bad_qty');
-    if (paidNow > totalCost) throw const AppError('pay_too_much');
+    if (paidNow > total) throw const AppError('pay_too_much');
     final db = await AppDb.get();
     final now = nowMs();
     await db.transaction((txn) async {
@@ -795,14 +831,14 @@ class Repo {
       if (kind.isNotEmpty && kind.first['kind'] == 'service') throw const AppError('service_no_stock');
       // What we owe the supplier is written one line per stock line, so cancelling or correcting one size
       // changes the right amount.
-      final lines = split.isEmpty ? <int>[totalCost] : <int>[];
+      final lines = split.isEmpty ? <int>[total] : <int>[];
       if (split.isEmpty) {
         await txn.insert('stock_moves', {
           'id': newId(),
           'product_id': productId,
           'kind': 'in',
           'qty': qty,
-          'value': totalCost,
+          'value': total,
           'note': note,
           'expiry': expiry,
           'user_id': by.id,
@@ -815,12 +851,12 @@ class Repo {
             r['id'] as String,
         };
         if (split.keys.any((k) => !ok.contains(k))) throw const AppError('bad_qty');
-        var left = totalCost;
+        var left = total;
         var n = 0;
         for (final e in split.entries) {
           n++;
           // each variant takes its share of the cost; the last one takes what is left, so nothing is lost
-          final share = n == split.length ? left : (totalCost * e.value) ~/ received;
+          final share = own.isNotEmpty ? (own[e.key] ?? 0) : (n == split.length ? left : (total * e.value) ~/ received);
           left -= share;
           lines.add(share);
           await txn.insert('stock_moves', {
@@ -837,7 +873,7 @@ class Repo {
           });
         }
       }
-      if (supplierId != null && totalCost > 0) {
+      if (supplierId != null && total > 0) {
         // The purchase adds to what we owe; whatever we pay today reduces it again.
         for (final a in lines) {
           if (a <= 0) continue;

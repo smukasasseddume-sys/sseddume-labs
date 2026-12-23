@@ -609,6 +609,33 @@ class _StockInSheetState extends State<StockInSheet> {
     for (final v in widget.variants) v.id: TextEditingController(),
   };
 
+  // a different cost / selling price for each size and colour (switched on by the owner)
+  bool _detail = false;
+  late final Map<String, TextEditingController> _vc = {
+    for (final v in widget.variants) v.id: TextEditingController(),
+  };
+  late final Map<String, TextEditingController> _vp = {
+    for (final v in widget.variants) v.id: TextEditingController(text: '${v.price ?? widget.product.price}'),
+  };
+  // selling price of an ordinary product, shown while its stock is received
+  late final _price = TextEditingController(text: '${widget.product.price}');
+  late final _wprice = TextEditingController(text: widget.product.wholesalePrice > 0 ? '${widget.product.wholesalePrice}' : '');
+  bool get _canPrice => context.me.has(Perm.editProducts);
+  bool get _perSize => _byVariant && _detail;
+
+  /// Cost of one chosen unit typed for a size, times how many of that unit arrived.
+  int _variantCost(ProductVariant v) {
+    final c = int.tryParse((_vc[v.id]?.text ?? '').trim()) ?? 0;
+    final units = double.tryParse((_vq[v.id]?.text ?? '').trim().replaceAll(',', '.')) ?? 0;
+    return (c * units).round();
+  }
+
+  int get _detailCost => widget.variants.fold<int>(0, (s, v) => s + _variantCost(v));
+
+  /// Selling price of one piece of a size: the one typed here, or what it sells for now.
+  int _variantPrice(ProductVariant v) =>
+      ((_detail && _canPrice) ? int.tryParse((_vp[v.id]?.text ?? '').trim()) : null) ?? v.price ?? widget.product.price;
+
   bool get _byVariant => widget.variants.isNotEmpty;
   /// Pieces for one size / colour: what is typed in its box times the chosen unit (3 cartons of 12 = 36).
   int _variantQty(String id) =>
@@ -617,7 +644,7 @@ class _StockInSheetState extends State<StockInSheet> {
   /// Pieces received: the typed amount, or the sum of the variant boxes.
   int get _received => _byVariant ? widget.variants.fold<int>(0, (s, v) => s + _variantQty(v.id)) : _qty;
 
-  int get _costVal => int.tryParse(_cost.text) ?? 0;
+  int get _costVal => _perSize ? _detailCost : (int.tryParse(_cost.text) ?? 0);
   int get _paidVal => int.tryParse(_paid.text) ?? 0;
 
   /// Pieces get one sticker each; weighed goods usually one per pack.
@@ -630,6 +657,11 @@ class _StockInSheetState extends State<StockInSheet> {
     _note.dispose();
     _paid.dispose();
     _labels.dispose();
+    _price.dispose();
+    _wprice.dispose();
+    for (final c in [..._vc.values, ..._vp.values]) {
+      c.dispose();
+    }
     _fill.dispose();
     for (final c in _vq.values) {
       c.dispose();
@@ -652,7 +684,7 @@ class _StockInSheetState extends State<StockInSheet> {
   void _syncCost() {
     final n = _received / _factor; // how many of the chosen unit (10 cartons), not how many pieces (120 bottles)
     setState(() {
-      if (n <= 0) return;
+      if (n <= 0 || _perSize) return;
       if (_unitMode) {
         final u = int.tryParse(_unit.text) ?? 0;
         _cost.text = u > 0 ? '${(u * n).round()}' : '';
@@ -670,13 +702,14 @@ class _StockInSheetState extends State<StockInSheet> {
     if (n <= 0 || cost <= 0) return const SizedBox.shrink();
     final p = widget.product;
     final per = p.priceQty > 0 ? p.priceQty : 1;
+    final price = (_canPrice && !_byVariant) ? (int.tryParse(_price.text.trim()) ?? p.price) : p.price;
     double sell = 0;
     if (_byVariant) {
       for (final v in widget.variants) {
-        sell += _variantQty(v.id) * (v.price ?? p.price) / per;
+        sell += _variantQty(v.id) * _variantPrice(v) / per;
       }
     } else {
-      sell = n * p.price / per;
+      sell = n * price / per;
     }
     String qtyText(double d) => d == d.roundToDouble() ? '${d.round()}' : d.toStringAsFixed(1);
     final profit = sell - cost;
@@ -701,7 +734,7 @@ class _StockInSheetState extends State<StockInSheet> {
             _factor > 1 ? '${qtyText(n / _factor)} ${_selUnit.name}  (${fmtQty(n, p.baseUnit)})' : fmtQty(n, p.baseUnit)),
         line('Cost of one $_stockUnitName', fmtMoney((cost / (n / _factor)).round())),
         if (_factor > 1) line('Cost of one ${p.baseUnit}', fmtMoney((cost / n).round())),
-        if (p.price > 0) ...[
+        if (price > 0) ...[
           line('Worth when all sold', fmtMoney(sell.round())),
           line(good ? 'Profit' : 'Loss', '${fmtMoney(profit.abs().round())}  ($pct%)',
               c: good ? Colors.green.shade800 : Colors.red.shade700, bold: true),
@@ -720,7 +753,24 @@ class _StockInSheetState extends State<StockInSheet> {
     _syncCost();
   }
 
-  Widget _variantRow(ProductVariant v) => Padding(
+  Widget _variantRow(ProductVariant v) => Column(children: [
+        _variantRowTop(v),
+        if (_detail)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: moneyField(_vc[v.id]!, 'Cost of one $_stockUnitName', onChanged: (_) => _syncCost())),
+              if (_canPrice) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: moneyField(_vp[v.id]!, 'Selling price (per ${widget.product.baseUnit})', onChanged: (_) => _syncCost()),
+                ),
+              ],
+            ]),
+          ),
+      ]);
+
+  Widget _variantRowTop(ProductVariant v) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: Row(children: [
           Expanded(
@@ -755,6 +805,12 @@ class _StockInSheetState extends State<StockInSheet> {
         productId: widget.product.id,
         qty: _byVariant ? 0 : _qty,
         variantQtys: _byVariant ? vq : null,
+        variantCosts: _perSize
+            ? {
+                for (final v in widget.variants)
+                  if (_variantQty(v.id) > 0 && _variantCost(v) > 0) v.id: _variantCost(v),
+              }
+            : null,
         totalCost: _costVal,
         note: _note.text.trim().isEmpty ? null : _note.text.trim(),
         supplierId: _sup?.id,
@@ -763,6 +819,32 @@ class _StockInSheetState extends State<StockInSheet> {
         expiry: _expiry?.millisecondsSinceEpoch,
         by: context.me,
       );
+      if (_canPrice) {
+        // selling prices that changed with this delivery
+        try {
+          if (_byVariant) {
+            final ch = <String, int>{};
+            if (_detail) {
+              for (final v in widget.variants) {
+                final typed = int.tryParse((_vp[v.id]?.text ?? '').trim());
+                if (typed != null && typed > 0 && typed != (v.price ?? widget.product.price)) ch[v.id] = typed;
+              }
+            }
+            if (ch.isNotEmpty) await Repo.updatePricesAtStockIn(widget.product.id, variantPrices: ch, by: context.me);
+          } else {
+            final np = int.tryParse(_price.text.trim());
+            final nw = int.tryParse(_wprice.text.trim());
+            final pc = np != null && np > 0 && np != widget.product.price;
+            final wc = context.app.sellsBoth && nw != null && nw != widget.product.wholesalePrice;
+            if (pc || wc) {
+              await Repo.updatePricesAtStockIn(widget.product.id,
+                  price: pc ? np : null, wholesalePrice: wc ? nw : null, by: context.me);
+            }
+          }
+        } catch (e) {
+          if (mounted) toast(context, errMsg(context, e)); // the stock is saved; only the new price was not
+        }
+      }
       try {
         if (_queue) {
         if (_byVariant) {
@@ -813,6 +895,16 @@ class _StockInSheetState extends State<StockInSheet> {
             ]),
             const SizedBox(height: 8),
           ],
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _detail,
+            onChanged: (v) {
+              _detail = v;
+              _syncCost();
+            },
+            title: const Text('Different cost or price for each size / colour'),
+            subtitle: const Text('Turn on when some sizes or colours cost you, or sell for, different amounts.'),
+          ),
           Row(children: [
             SizedBox(
               width: 150,
@@ -839,7 +931,13 @@ class _StockInSheetState extends State<StockInSheet> {
           if (_qty > 0) Text(fmtQty(_qty, widget.product.baseUnit)),
         ],
         const SizedBox(height: 12),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (_perSize)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('Total cost: ${fmtMoney(_detailCost)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+          )
+        else
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(
             child: moneyField(_unit, 'Cost of one $_stockUnitName', calc: true, onChanged: (_) {
               _unitMode = true;
@@ -855,6 +953,22 @@ class _StockInSheetState extends State<StockInSheet> {
           ),
         ]),
         _mathBox(context),
+        if (_canPrice && !_byVariant) ...[
+          const SizedBox(height: 12),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: moneyField(
+                _price,
+                'Selling price (per ${widget.product.priceQty > 1 ? '${widget.product.priceQty} ' : ''}${widget.product.baseUnit})',
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            if (context.app.sellsBoth) ...[
+              const SizedBox(width: 8),
+              Expanded(child: moneyField(_wprice, t('price_wholesale'))),
+            ],
+          ]),
+        ],
         const SizedBox(height: 12),
         if (context.me.has(Perm.suppliers)) ...[
           ListTile(
